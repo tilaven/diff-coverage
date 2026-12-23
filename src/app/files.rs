@@ -80,9 +80,8 @@ pub(crate) fn collect_coverage_files(coverage_paths: Vec<PathBuf>) -> Result<Vec
             files.push(path);
         } else if metadata.is_dir() {
             let mut dir_files = list_files_recursive(&path, &mut HashSet::new())?;
-            let found = dir_files.len();
             dir_files.retain(|file| !is_ignored(file));
-            if dir_files.is_empty() && found > 0 {
+            if dir_files.is_empty() {
                 return Err(format!(
                     "No supported coverage report found in directory {}",
                     path.display()

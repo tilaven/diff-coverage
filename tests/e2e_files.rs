@@ -302,3 +302,38 @@ fn rejects_a_symlink_chain_that_is_too_long_to_follow() {
         std::fs::remove_file(&link).expect("remove link");
     }
 }
+
+#[test]
+fn rejects_a_coverage_directory_without_files() {
+    let good = TempDir::new();
+    let report = good.write("coverage.xml", REPORT);
+    let dir = TempDir::new();
+    std::fs::create_dir(dir.0.join("empty")).expect("create empty dir");
+    let name = dir.0.display().to_string();
+
+    let cases: [(&[&Path], &[&str]); 3] = [
+        (&[&dir.0], &[]),
+        (&[&dir.0], &["--fail-under", "80"]),
+        (&[&report, &dir.0], &[]),
+    ];
+    for (coverage_paths, extra_args) in cases {
+        let output = run(coverage_paths, extra_args);
+
+        assert_usage_error(
+            &output,
+            &["No supported coverage report found in directory", &name],
+        );
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
+fn lists_changed_lines_without_coverage_arguments() {
+    let output = run(&[], &[]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "src/foo.py: [1, 2]\n"
+    );
+}
