@@ -67,3 +67,40 @@ fn skip_coverage_path_keeps_commas_inside_regex_syntax() {
         "stdout: {stdout}"
     );
 }
+
+#[test]
+fn percentages_are_truncated_rather_than_rounded_up() {
+    // 19999 of 20000 is 99.995%, which rounding would show as 100.00%.
+    let output = run("a.py", 19999, 20000, &["--fail-under", "100"]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(stdout.contains("a.py (99.99%): 20000"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("Coverage for changed lines: 99.99%"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stderr.contains("Coverage 99.99% is below --fail-under 100.00%"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn summary_truncates_and_json_stays_unrounded() {
+    let report_path = temp_path("json");
+    let target = format!("json={}", report_path.display());
+    let output = run("a.py", 2, 3, &["--output", "summary", "--output", &target]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Summary: 66.66% (2/3)"), "stdout: {stdout}");
+    let report = std::fs::read_to_string(&report_path).expect("read report");
+    let payload: serde_json::Value = serde_json::from_str(&report).expect("parse json");
+    assert_eq!(
+        payload["coverage_percent"].as_f64(),
+        Some(2.0 / 3.0 * 100.0)
+    );
+
+    let _ = std::fs::remove_file(&report_path);
+}

@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use super::{CoverageReport, ReportGenerator};
+use super::{format_percent, CoverageReport, ReportGenerator};
 use crate::report::console::colorize_percent;
 
 pub fn render_to<W: Write + ?Sized>(
@@ -9,7 +9,7 @@ pub fn render_to<W: Write + ?Sized>(
     use_color: bool,
 ) -> std::io::Result<()> {
     let percent = report.coverage_percent();
-    let percent_text = format!("{percent:.2}%");
+    let percent_text = format_percent(percent);
     let percent_display = if use_color {
         colorize_percent(&percent_text, percent)
     } else {

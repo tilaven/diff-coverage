@@ -2,7 +2,7 @@ use std::io::{BufWriter, Write};
 
 use owo_colors::OwoColorize;
 
-use super::{CoverageReport, ReportGenerator};
+use super::{format_percent, CoverageReport, ReportGenerator};
 
 pub fn render_to<W: Write + ?Sized>(
     report: &CoverageReport,
@@ -10,7 +10,7 @@ pub fn render_to<W: Write + ?Sized>(
     use_color: bool,
 ) -> std::io::Result<()> {
     let percent = report.coverage_percent();
-    let percent_text = format!("{percent:.2}%");
+    let percent_text = format_percent(percent);
     let percent_display = if use_color {
         colorize_percent(&percent_text, percent)
     } else {
@@ -40,7 +40,7 @@ pub fn render_to<W: Write + ?Sized>(
             } else {
                 (file.covered_lines as f64 / file.changed_lines as f64) * 100.0
             };
-            let percent_text = format!("{percent:.2}%");
+            let percent_text = format_percent(percent);
             let percent_display = if use_color {
                 colorize_percent(&percent_text, percent)
             } else {

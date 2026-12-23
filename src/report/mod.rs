@@ -42,6 +42,61 @@ impl CoverageReport {
     }
 }
 
+/// Formats a coverage percentage truncated to two decimals, so that it never
+/// reads higher than it is.
+pub fn format_percent(percent: f64) -> String {
+    // 57 / 100 * 100 is 56.99999999999999: the margin keeps it at 57.00.
+    let hundredths = (percent * 100.0 + 1e-9).floor();
+    format!("{:.2}%", hundredths / 100.0)
+}
+
+/// Formats a `--fail-under` value with two decimals, or in full if it has more.
+pub fn format_threshold(threshold: f64) -> String {
+    let short = format!("{threshold:.2}");
+    if short.parse() == Ok(threshold) {
+        format!("{short}%")
+    } else {
+        format!("{threshold}%")
+    }
+}
+
 pub trait ReportGenerator {
     fn write_report(&self, report: &CoverageReport, out: &mut dyn Write) -> Result<(), String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_percent, format_threshold};
+
+    #[test]
+    fn truncates_percentages() {
+        assert_eq!(format_percent(79.997), "79.99%");
+        assert_eq!(format_percent(99.999), "99.99%");
+        assert_eq!(format_percent(200.0 / 3.0), "66.66%");
+        assert_eq!(format_percent(0.0), "0.00%");
+        assert_eq!(format_percent(100.0), "100.00%");
+    }
+
+    #[test]
+    fn keeps_exact_percentages_despite_floating_point_error() {
+        // 57 / 100 * 100 is 56.99999999999999.
+        for total in [100u32, 200, 10_000] {
+            for covered in 0..=total {
+                let percent = f64::from(covered) / f64::from(total) * 100.0;
+                let hundredths = u64::from(covered) * 10_000 / u64::from(total);
+                assert_eq!(
+                    format_percent(percent),
+                    format!("{}.{:02}%", hundredths / 100, hundredths % 100),
+                    "{covered}/{total}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn does_not_round_thresholds() {
+        assert_eq!(format_threshold(80.0), "80.00%");
+        assert_eq!(format_threshold(82.5), "82.50%");
+        assert_eq!(format_threshold(66.667), "66.667%");
+    }
 }

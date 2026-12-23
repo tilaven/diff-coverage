@@ -1,3 +1,5 @@
+use crate::report::{format_percent, format_threshold};
+
 const EXIT_FAIL_UNDER: i32 = 1;
 const EXIT_USAGE: i32 = 2;
 
@@ -22,8 +24,9 @@ impl AppError {
     pub fn fail_under(percent: f64, threshold: f64) -> Self {
         Self::new(
             format!(
-                "Coverage {:.2}% is below --fail-under {:.2}%",
-                percent, threshold
+                "Coverage {} is below --fail-under {}",
+                format_percent(percent),
+                format_threshold(threshold)
             ),
             EXIT_FAIL_UNDER,
         )
