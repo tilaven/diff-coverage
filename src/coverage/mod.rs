@@ -2,13 +2,15 @@ pub mod clover;
 pub mod cobertura;
 pub mod store;
 
-use std::io::Read;
+use std::io::{BufReader, Read};
 
 use std::collections::BTreeSet;
 
 use crate::diff::types::ChangedFile;
 use crate::report::{CoverageReport, SkippedFile, UncoveredFile};
 use crate::util::path::normalize_path;
+use quick_xml::events::Event;
+use quick_xml::Reader;
 use regex::Regex;
 use store::CoverageStore;
 
@@ -20,6 +22,55 @@ pub trait CoverageParser {
 pub trait CoverageSink {
     fn on_file(&mut self, file_path: &str);
     fn on_line(&mut self, file_path: &str, line: u32, hits: u32);
+}
+
+#[derive(PartialEq)]
+pub(crate) enum Format {
+    Cobertura,
+    Clover,
+}
+
+/// Identifies the report format from the XML structure: a `<coverage>` root and
+/// the first of its children that only one of the formats has.
+pub(crate) fn detect_format<R: Read>(reader: R) -> std::io::Result<Option<Format>> {
+    let mut xml = Reader::from_reader(BufReader::new(reader));
+    let mut buf = Vec::new();
+    let mut depth = 0usize;
+
+    loop {
+        buf.clear();
+        let event = match xml.read_event_into(&mut buf) {
+            Ok(event) => event,
+            Err(quick_xml::Error::Io(err)) => {
+                return Err(std::io::Error::new(err.kind(), err.to_string()))
+            }
+            // Not well-formed XML, so not a report.
+            Err(_) => return Ok(None),
+        };
+        let element = match &event {
+            Event::Start(element) | Event::Empty(element) => element,
+            Event::End(_) => {
+                depth -= 1;
+                continue;
+            }
+            Event::Eof => return Ok(None),
+            _ => continue,
+        };
+        match (depth, element.name().as_ref()) {
+            (0, b"coverage") => {}
+            (0, _) => return Ok(None),
+            (1, b"sources" | b"packages" | b"class") => return Ok(Some(Format::Cobertura)),
+            (1, b"project" | b"testproject") => return Ok(Some(Format::Clover)),
+            // Clover without <project>. Other formats' <file> has no `name`.
+            (1, b"file") if matches!(element.try_get_attribute("name"), Ok(Some(_))) => {
+                return Ok(Some(Format::Clover))
+            }
+            _ => {}
+        }
+        if matches!(event, Event::Start(_)) {
+            depth += 1;
+        }
+    }
 }
 
 /// Parses a hit count, saturating values that overflow `u32` instead of rejecting them.

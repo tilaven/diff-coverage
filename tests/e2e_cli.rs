@@ -123,3 +123,37 @@ fn e2e_cli_warns_when_merging_several_coverage_entries() {
     let _ = std::fs::remove_file(&coverage_path);
     let _ = std::fs::remove_file(&diff_path);
 }
+
+#[test]
+fn e2e_cli_detects_clover_report_with_cobertura_in_a_path() {
+    let coverage_path = unique_report_path().with_extension("clover.xml");
+    std::fs::write(
+        &coverage_path,
+        r#"<coverage generated="1"><project timestamp="1">
+<file name="cobertura/a.py"><line num="1" type="stmt" count="0"/></file>
+</project></coverage>"#,
+    )
+    .expect("write coverage");
+    let diff_path = coverage_path.with_extension("diff");
+    std::fs::write(&diff_path, "+++ b/cobertura/a.py\n@@ -0,0 +1 @@\n+x = 1\n")
+        .expect("write diff");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_diff-coverage"))
+        .arg("--diff-file")
+        .arg(&diff_path)
+        .arg(&coverage_path)
+        .arg("--fail-under")
+        .arg("100")
+        .output()
+        .expect("run diff-coverage");
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let _ = std::fs::remove_file(&coverage_path);
+    let _ = std::fs::remove_file(&diff_path);
+}

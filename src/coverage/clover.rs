@@ -4,28 +4,14 @@ use std::path::Path;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
-use super::{parse_u32_lossy, CoverageParser, CoverageSink};
+use super::{detect_format, parse_u32_lossy, CoverageParser, CoverageSink, Format};
 use crate::util::path::normalize_path;
 
 pub struct CloverParser;
 
 impl CoverageParser for CloverParser {
     fn can_parse<R: Read>(&self, reader: R) -> Result<bool> {
-        let mut limited = reader.take(8192);
-        let mut buf = String::new();
-        limited.read_to_string(&mut buf).map_err(|err| {
-            Error::new(
-                ErrorKind::InvalidData,
-                format!("Failed to read Clover XML: {err}"),
-            )
-        })?;
-        let haystack = buf.as_str();
-
-        let has_file = haystack.contains("<file");
-        let has_count = haystack.contains("count=");
-        let has_num = haystack.contains("num=");
-
-        Ok(has_file && (has_count || has_num))
+        Ok(detect_format(reader)? == Some(Format::Clover))
     }
 
     fn parse<R: Read>(&self, reader: R, sink: &mut dyn CoverageSink) -> Result<()> {
@@ -334,5 +320,36 @@ mod tests {
 
 "#,
         );
+    }
+
+    fn detects(xml: &str) -> bool {
+        CloverParser
+            .can_parse(Cursor::new(xml))
+            .expect("detect clover")
+    }
+
+    #[test]
+    fn detects_reports_by_structure() {
+        for xml in [
+            // Istanbul
+            r#"<coverage generated="1" clover="3.2.0"><project name="All files"><metrics/></project></coverage>"#,
+            // OpenClover
+            r#"<coverage clover="4.4.1"><testproject timestamp="1"/></coverage>"#,
+            "\u{feff}<?xml version=\"1.0\"?>\n<!DOCTYPE coverage SYSTEM \"clover.dtd\">\n<!-- head -->\n<coverage><project/></coverage>",
+            r#"<coverage><file name="cobertura/a.py"><line num="1" count="1"/></file></coverage>"#,
+        ] {
+            assert!(detects(xml), "{xml}");
+        }
+    }
+
+    #[test]
+    fn detects_report_with_multibyte_character_at_any_offset() {
+        for pad in ["", "a"] {
+            let xml = format!(
+                "<coverage><!--{pad}{}--><project/></coverage>",
+                "é".repeat(8192)
+            );
+            assert!(detects(&xml));
+        }
     }
 }
