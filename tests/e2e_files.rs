@@ -189,3 +189,116 @@ fn rejects_a_broken_report_and_names_it() {
         assert_usage_error(&output, &[&name, "truncated or incomplete XML"]);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn follows_symlinks_to_files_and_directories_in_a_directory() {
+    use std::os::unix::fs::symlink;
+
+    let outputs = TempDir::new();
+    let report = outputs.write("report.xml", REPORT);
+    let nested = outputs.write("nested/report.xml", REPORT);
+
+    let linked_file = TempDir::new();
+    symlink(&report, linked_file.0.join("coverage.xml")).expect("link file");
+    let linked_dir = TempDir::new();
+    symlink(nested.parent().expect("parent"), linked_dir.0.join("out")).expect("link dir");
+
+    for dir in [&linked_file, &linked_dir] {
+        let output = run(&[&dir.0], &["--fail-under", "100"]);
+
+        assert_half_covered(&output);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn reads_each_file_once_despite_symlinks_and_cycles() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new();
+    let report = dir.write("sub/coverage.xml", REPORT);
+    symlink(&report, dir.0.join("alias.xml")).expect("link report");
+    symlink(&dir.0, dir.0.join("sub/root")).expect("link to root");
+    symlink("..", dir.0.join("sub/parent")).expect("link to parent");
+    symlink(".", dir.0.join("sub/self")).expect("link to itself");
+
+    let output = run(&[&dir.0, &dir.0, &report], &["--fail-under", "100"]);
+
+    assert_half_covered(&output);
+}
+
+#[cfg(unix)]
+#[test]
+fn applies_the_hidden_file_rule_to_link_names() {
+    use std::os::unix::fs::symlink;
+
+    let outputs = TempDir::new();
+    let log = outputs.write("test.log", "2 passed\n");
+    let dir = TempDir::new();
+    dir.write("coverage.xml", REPORT);
+    symlink(&log, dir.0.join(".notes")).expect("link to a log");
+    symlink("missing", dir.0.join(".stale")).expect("link to nothing");
+
+    let output = run(&[&dir.0], &["--fail-under", "100"]);
+
+    assert_half_covered(&output);
+    let stderr = stderr(&output);
+    assert!(!stderr.contains("Warning:"), "stderr: {stderr}");
+
+    let visible = dir.0.join("latest.log");
+    symlink(&log, &visible).expect("link to a log");
+
+    let output = run(&[&dir.0], &[]);
+
+    assert_usage_error(&output, &[&visible.display().to_string()]);
+}
+
+#[cfg(unix)]
+#[test]
+fn skips_broken_symlinks_in_a_directory_with_a_warning() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new();
+    dir.write("coverage.xml", REPORT);
+    let dangling = dir.0.join("dangling.xml");
+    symlink("missing.xml", &dangling).expect("link to nothing");
+    let looping = dir.0.join("looping.xml");
+    symlink("looping.xml", &looping).expect("link to itself");
+
+    let output = run(&[&dir.0], &["--fail-under", "100"]);
+
+    assert_half_covered(&output);
+    let stderr = stderr(&output);
+    assert_eq!(stderr.matches("Warning:").count(), 2, "stderr: {stderr}");
+    for link in [&dangling, &looping] {
+        let path = link.display().to_string();
+        assert!(stderr.contains(&path), "{path} in stderr: {stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_a_symlink_chain_that_is_too_long_to_follow() {
+    use std::os::unix::fs::symlink;
+
+    let chain = TempDir::new();
+    let mut target = chain.write("report.xml", REPORT);
+    // Past the limit of both Linux and macOS.
+    for index in 0..100 {
+        let link = chain.0.join(format!("link{index}"));
+        symlink(&target, &link).expect("extend chain");
+        target = link;
+    }
+    let dir = TempDir::new();
+    dir.write("coverage.xml", REPORT);
+    for name in ["chained.xml", ".chained"] {
+        let link = dir.0.join(name);
+        symlink(&target, &link).expect("link to chain");
+
+        let output = run(&[&dir.0], &[]);
+
+        assert_usage_error(&output, &[&link.display().to_string()]);
+        std::fs::remove_file(&link).expect("remove link");
+    }
+}

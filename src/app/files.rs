@@ -1,5 +1,8 @@
-use std::io::{Seek, SeekFrom};
+use std::collections::HashSet;
+use std::io::{ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+
+use owo_colors::OwoColorize;
 
 use crate::coverage::CoverageParser;
 use crate::{coverage, diff};
@@ -14,8 +17,14 @@ pub(crate) fn load_coverage_files(
     paths: &[PathBuf],
 ) -> Result<coverage::store::CoverageStore, String> {
     let mut store = coverage::store::CoverageStore::default();
+    // Symlinks and overlapping arguments can lead to the same file again.
+    let mut read_files = HashSet::new();
     for path in paths {
-        load_coverage_file(path, &mut store)?;
+        // Some readable paths, such as /dev/stdin, cannot be canonicalized.
+        let identity = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        if read_files.insert(identity) {
+            load_coverage_file(path, &mut store)?;
+        }
     }
     store.prepare_lookup();
     Ok(store)
@@ -70,7 +79,7 @@ pub(crate) fn collect_coverage_files(coverage_paths: Vec<PathBuf>) -> Result<Vec
         if metadata.is_file() {
             files.push(path);
         } else if metadata.is_dir() {
-            let mut dir_files = list_files_recursive(&path)?;
+            let mut dir_files = list_files_recursive(&path, &mut HashSet::new())?;
             let found = dir_files.len();
             dir_files.retain(|file| !is_ignored(file));
             if dir_files.is_empty() && found > 0 {
@@ -106,8 +115,22 @@ fn is_ignored(path: &Path) -> bool {
     name.starts_with('.') && !has_report_extension
 }
 
-fn list_files_recursive(path: &Path) -> Result<Vec<PathBuf>, String> {
+/// Lists the files below `path`, following symlinks. Every directory in
+/// `visited` is skipped, which also breaks symlink cycles.
+fn list_files_recursive(
+    path: &Path,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
+    let canonical = std::fs::canonicalize(path).map_err(|err| {
+        format!(
+            "Failed to read coverage directory {}: {err}",
+            path.display()
+        )
+    })?;
+    if !visited.insert(canonical) {
+        return Ok(files);
+    }
     let entries = std::fs::read_dir(path).map_err(|err| {
         format!(
             "Failed to read coverage directory {}: {err}",
@@ -122,17 +145,45 @@ fn list_files_recursive(path: &Path) -> Result<Vec<PathBuf>, String> {
             )
         })?;
         let entry_path = entry.path();
-        let file_type = entry.file_type().map_err(|err| {
+        let mut file_type = entry.file_type().map_err(|err| {
             format!(
                 "Failed to read coverage directory {}: {err}",
                 path.display()
             )
         })?;
+        if file_type.is_symlink() {
+            match std::fs::metadata(&entry_path) {
+                Ok(metadata) => file_type = metadata.file_type(),
+                // Such a link cannot lead to a report.
+                Err(err) if err.kind() == ErrorKind::NotFound || links_to_itself(&entry_path) => {
+                    if !is_ignored(&entry_path) {
+                        eprintln!(
+                            "{} skipping {}: cannot follow symlink: {err}",
+                            "Warning:".yellow().bold(),
+                            entry_path.display()
+                        );
+                    }
+                    continue;
+                }
+                Err(err) => {
+                    return Err(format!(
+                        "Failed to follow coverage symlink {}: {err}",
+                        entry_path.display()
+                    ));
+                }
+            }
+        }
         if file_type.is_dir() {
-            files.extend(list_files_recursive(&entry_path)?);
+            files.extend(list_files_recursive(&entry_path, visited)?);
         } else if file_type.is_file() {
             files.push(entry_path);
         }
     }
     Ok(files)
+}
+
+/// Whether the symlink at `path` names itself as its target.
+fn links_to_itself(path: &Path) -> bool {
+    std::fs::read_link(path)
+        .is_ok_and(|target| path.parent().is_some_and(|dir| dir.join(target) == path))
 }
