@@ -105,10 +105,12 @@ pub struct CliOptions {
     #[arg(
         long = "skip-coverage-path",
         value_name = "REGEX",
-        help = "Regex of file paths to exclude from uncovered line calculations; repeatable or comma-separated",
+        help = "Regex of file paths to exclude from uncovered line calculations; repeatable or comma-separated (commas that are escaped or inside (), [] or {} belong to the regex)",
         action = clap::ArgAction::Append,
-        value_delimiter = ','
+        value_parser = parse_regex_list
     )]
+    skip_coverage_path_lists: Vec<RegexList>,
+    #[arg(skip)]
     pub skip_coverage_paths: Vec<Regex>,
     #[arg(
         long = "output",
@@ -120,6 +122,53 @@ pub struct CliOptions {
         value_parser = parse_output_target
     )]
     pub outputs: Vec<OutputTarget>,
+}
+
+/// The regexes given to one `--skip-coverage-path` occurrence.
+#[derive(Debug, Clone)]
+struct RegexList(Vec<Regex>);
+
+fn parse_regex_list(raw: &str) -> Result<RegexList, regex::Error> {
+    split_regex_list(raw)
+        .into_iter()
+        .map(Regex::new)
+        .collect::<Result<_, _>>()
+        .map(RegexList)
+}
+
+/// Splits a comma-separated list of regexes, keeping the commas that are part
+/// of a regex: escaped ones and those inside `()`, `[]` or `{}`.
+fn split_regex_list(raw: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let (mut parens, mut braces, mut classes) = (0u32, 0u32, 0u32);
+    let mut chars = raw.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next();
+            }
+            '[' => {
+                classes += 1;
+                // A `]` right after `[` or `[^` is a literal, not the end.
+                chars.next_if(|&(_, next)| next == '^');
+                chars.next_if(|&(_, next)| next == ']');
+            }
+            ']' => classes = classes.saturating_sub(1),
+            _ if classes > 0 => {}
+            '(' => parens += 1,
+            ')' => parens = parens.saturating_sub(1),
+            '{' => braces += 1,
+            '}' => braces = braces.saturating_sub(1),
+            ',' if parens == 0 && braces == 0 => {
+                pieces.push(&raw[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    pieces.push(&raw[start..]);
+    pieces
 }
 
 fn parse_output_target(raw: &str) -> Result<OutputTarget, String> {
@@ -188,7 +237,12 @@ where
         }
     };
 
-    CliOptions::from_arg_matches(&matches).map_err(|err| err.to_string())
+    let mut options = CliOptions::from_arg_matches(&matches).map_err(|err| err.to_string())?;
+    options.skip_coverage_paths = std::mem::take(&mut options.skip_coverage_path_lists)
+        .into_iter()
+        .flat_map(|list| list.0)
+        .collect();
+    Ok(options)
 }
 
 pub fn print_help() {
@@ -362,5 +416,61 @@ mod tests {
         assert_eq!(options.skip_coverage_paths.len(), 2);
         assert_eq!(options.skip_coverage_paths[0].as_str(), "^pkg/mongodb");
         assert_eq!(options.skip_coverage_paths[1].as_str(), "vendor/.*");
+    }
+
+    fn skip_patterns(raw: &str) -> Vec<String> {
+        parse_args([
+            OsString::from("bin"),
+            OsString::from("--skip-coverage-path"),
+            OsString::from(raw),
+        ])
+        .expect("parse")
+        .skip_coverage_paths
+        .iter()
+        .map(|regex| regex.as_str().to_string())
+        .collect()
+    }
+
+    #[test]
+    fn keeps_commas_that_belong_to_the_regex() {
+        for raw in [
+            "a{1,3}",
+            "a{2,}",
+            "(a,b|c)",
+            "((a),b)",
+            "[a,b]",
+            "[],]",
+            "[^],]",
+            "[[:alpha:],]",
+            "[(,]",
+            r"a\,b",
+            r"[\],]",
+            r"\x{2c}",
+        ] {
+            assert_eq!(skip_patterns(raw), [raw], "{raw}");
+        }
+    }
+
+    #[test]
+    fn splits_commas_between_regexes() {
+        assert_eq!(skip_patterns("a{1,3},b"), ["a{1,3}", "b"]);
+        assert_eq!(skip_patterns("[(],b"), ["[(]", "b"]);
+        assert_eq!(skip_patterns("[{],b"), ["[{]", "b"]);
+        assert_eq!(skip_patterns(r"\(,b"), [r"\(", "b"]);
+        assert_eq!(skip_patterns(r"\[,b"), [r"\[", "b"]);
+        assert_eq!(skip_patterns(r"a\\,b"), [r"a\\", "b"]);
+        assert_eq!(skip_patterns("a},b]"), ["a}", "b]"]);
+        assert_eq!(skip_patterns("ą{1,2},ż"), ["ą{1,2}", "ż"]);
+    }
+
+    #[test]
+    fn rejects_invalid_skip_regex_in_list() {
+        let err = parse_args([
+            OsString::from("bin"),
+            OsString::from("--skip-coverage-path"),
+            OsString::from("ok,(unclosed"),
+        ])
+        .expect_err("invalid regex");
+        assert!(err.contains("(unclosed"), "{err}");
     }
 }
