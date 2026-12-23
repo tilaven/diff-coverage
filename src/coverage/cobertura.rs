@@ -1,6 +1,7 @@
 use std::io::{BufReader, Error, ErrorKind, Read, Result};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
+use super::store::source_key;
 use super::{detect_format, parse_u32_lossy, CoverageParser, CoverageSink, Format};
 use crate::util::path::{current_dir, normalize_path};
 use quick_xml::events::Event;
@@ -18,6 +19,9 @@ impl CoverageParser for CoberturaParser {
         xml.config_mut().trim_text(true);
         let mut buf = Vec::new();
         let mut current_file: Option<String> = None;
+        let mut sources: Vec<String> = Vec::new();
+        let mut in_source = false;
+        let mut root: Option<PathBuf> = None;
         // quick-xml reports a plain Eof for a document cut off between tags.
         let mut depth = 0usize;
         let mut has_element = false;
@@ -36,11 +40,13 @@ impl CoverageParser for CoberturaParser {
             }
             match event {
                 Ok(Event::Start(event)) => match event.name().as_ref() {
+                    b"source" => {
+                        sources.push(String::new());
+                        in_source = true;
+                    }
                     b"class" => {
                         if let Some(path) = read_attribute(&event, b"filename")? {
-                            let normalized = normalize_coverage_path(&path);
-                            current_file = Some(normalized.clone());
-                            sink.on_file(&normalized);
+                            current_file = Some(record_file(sink, &path, root.as_deref()));
                         }
                     }
                     b"line" => {
@@ -55,8 +61,7 @@ impl CoverageParser for CoberturaParser {
                 Ok(Event::Empty(event)) => match event.name().as_ref() {
                     b"class" => {
                         if let Some(path) = read_attribute(&event, b"filename")? {
-                            let normalized = normalize_coverage_path(&path);
-                            sink.on_file(&normalized);
+                            record_file(sink, &path, root.as_deref());
                         }
                     }
                     b"line" => {
@@ -66,13 +71,26 @@ impl CoverageParser for CoberturaParser {
                             }
                         }
                     }
+                    // Counts as a source, so that it is not mistaken for "exactly one".
+                    b"source" => sources.push(String::new()),
                     _ => {}
                 },
-                Ok(Event::End(event)) => {
-                    if event.name().as_ref() == b"class" {
-                        current_file = None;
+                Ok(Event::Text(text)) if in_source => {
+                    if let (Some(source), Ok(text)) = (sources.last_mut(), text.unescape()) {
+                        source.push_str(&text);
                     }
                 }
+                Ok(Event::CData(text)) if in_source => {
+                    if let Some(source) = sources.last_mut() {
+                        source.push_str(&String::from_utf8_lossy(&text));
+                    }
+                }
+                Ok(Event::End(event)) => match event.name().as_ref() {
+                    b"class" => current_file = None,
+                    b"source" => in_source = false,
+                    b"sources" => root = source_root(&sources),
+                    _ => {}
+                },
                 Ok(Event::Eof) if depth == 0 && has_element => break,
                 Ok(Event::Eof) => {
                     return Err(Error::new(
@@ -135,6 +153,43 @@ fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Opt
         (Some(number), Some(hits)) => Ok(Some((number, hits))),
         _ => Ok(None),
     }
+}
+
+/// The only `<source>`, relative to the current directory, if it is a directory below it.
+/// Installed packages are skipped: they are copies, and the diff names the originals.
+fn source_root(sources: &[String]) -> Option<PathBuf> {
+    let [source] = sources else {
+        return None;
+    };
+    let cwd = std::env::current_dir().ok()?.canonicalize().ok()?;
+    let source = Path::new(source).canonicalize().ok()?;
+    let root = source.strip_prefix(&cwd).ok()?;
+    let installed = root
+        .components()
+        .any(|part| part.as_os_str() == "site-packages" || part.as_os_str() == "dist-packages");
+    (!installed && !root.as_os_str().is_empty()).then(|| root.to_path_buf())
+}
+
+/// Registers the file of a `<class>` and returns the key for its lines.
+fn record_file(sink: &mut dyn CoverageSink, filename: &str, root: Option<&Path>) -> String {
+    let mut key = normalize_coverage_path(filename);
+    if let Some(full) = root.and_then(|root| prefixed_path(filename, root)) {
+        key = source_key(&key, &full);
+    }
+    sink.on_file(&key);
+    key
+}
+
+/// `filename` below the source root, when that names an existing file.
+fn prefixed_path(filename: &str, root: &Path) -> Option<String> {
+    let file = normalize_path(filename);
+    let file = Path::new(&file);
+    let file = file.strip_prefix(".").unwrap_or(file);
+    let joined = root.join(file);
+    let below_root = file
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    (below_root && joined.is_file()).then(|| normalize_path(&joined.to_string_lossy()))
 }
 
 fn normalize_coverage_path(path: &str) -> String {
@@ -254,6 +309,69 @@ mod tests {
             CoberturaParser
                 .parse(Cursor::new(xml), &mut CoverageStore::default())
                 .expect(xml);
+        }
+    }
+
+    /// Parses a report with the given `<sources>` and one class, returns the file keys.
+    fn keys(sources: &[&str], filename: &str) -> Vec<String> {
+        let sources: String = sources
+            .iter()
+            .map(|source| format!("<source>{source}</source>"))
+            .collect();
+        let xml = format!(
+            r#"<coverage><sources>{sources}</sources><packages><class filename="{filename}"/></packages></coverage>"#
+        );
+        let mut store = CoverageStore::default();
+        CoberturaParser
+            .parse(Cursor::new(xml), &mut store)
+            .expect("parse cobertura");
+        store.files.into_keys().map(|key| key.to_string()).collect()
+    }
+
+    #[test]
+    fn prefixes_single_source_inside_the_working_directory() {
+        let absolute = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        for source in [absolute, "src", "./src/", "<![CDATA[src]]>"] {
+            for filename in ["coverage/mod.rs", "./coverage/mod.rs", "coverage\\mod.rs"] {
+                // The name of the report is kept, the path below the source follows it.
+                let name = filename.replace('\\', "/");
+                assert_eq!(
+                    keys(&[source], filename),
+                    [format!("{name}\0src/coverage/mod.rs")],
+                    "{source} {filename}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_filename_when_the_source_cannot_be_applied() {
+        let outside = std::env::temp_dir().display().to_string();
+        let root = env!("CARGO_MANIFEST_DIR");
+        for sources in [
+            &[][..],
+            &[""],
+            &["."],
+            &[root],
+            &["src", "tests"],
+            &["/srv/app/src"],
+            &[&outside],
+            &["Cargo.toml"],
+        ] {
+            assert_eq!(
+                keys(sources, "coverage/mod.rs"),
+                ["coverage/mod.rs"],
+                "{sources:?}"
+            );
+        }
+        // Not a file below the source.
+        for filename in [
+            "missing.rs",
+            "src/coverage/mod.rs",
+            "../src/main.rs",
+            "coverage",
+        ] {
+            assert_eq!(keys(&["src"], filename), [filename]);
         }
     }
 

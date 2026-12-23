@@ -11,8 +11,10 @@ use super::CoverageSink;
 #[derive(Default)]
 pub struct CoverageStore {
     pub files: HashMap<Rc<str>, FileCoverage>,
-    /// The keys of `files` ordered by last path segment, built by the first
-    /// lookup that needs it.
+    /// Set once a key carries the full path of its file, see `source_key`.
+    has_full_paths: bool,
+    /// The keys of `files` ordered by the last segment of the file name, built by
+    /// the first lookup that needs it.
     keys_by_name: OnceCell<Vec<Rc<str>>>,
 }
 
@@ -53,22 +55,35 @@ impl CoverageStore {
         &'a self,
         path: &str,
     ) -> Result<Option<Cow<'a, FileCoverage>>, CoverageLookupError> {
-        if let Some(coverage) = self.files.get(path) {
-            return Ok(Some(Cow::Borrowed(coverage)));
+        // Without full paths a key is a file name, and an exact one needs no search.
+        if !self.has_full_paths {
+            if let Some(coverage) = self.files.get(path) {
+                return Ok(Some(Cow::Borrowed(coverage)));
+            }
         }
 
         let mut matches = self.matching_keys(path);
+        // An exact file name wins over partial matches.
+        if matches.iter().any(|key| name_of(key) == path) {
+            matches.retain(|key| name_of(key) == path);
+        }
+        narrow_by_full_path(&mut matches, path);
 
         match matches.len() {
             0 => Ok(None),
             1 => Ok(self.files.get(matches[0]).map(Cow::Borrowed)),
             _ => {
+                // "\0" sorts first, so entries of one name stay together.
                 matches.sort_unstable();
-                eprintln!(
-                    "{} '{path}' matches several coverage entries, merging: {}",
-                    "Warning:".yellow().bold(),
-                    matches.join(", ")
-                );
+                let mut names: Vec<&str> = matches.iter().map(|key| name_of(key)).collect();
+                names.dedup();
+                if names.len() > 1 {
+                    eprintln!(
+                        "{} '{path}' matches several coverage entries, merging: {}",
+                        "Warning:".yellow().bold(),
+                        names.join(", ")
+                    );
+                }
                 let mut merged = FileCoverage::default();
                 for key in matches {
                     merged.merge(&self.files[key]);
@@ -78,26 +93,28 @@ impl CoverageStore {
         }
     }
 
+    /// Keys whose file name shares its trailing segments with `path`.
     fn matching_keys(&self, path: &str) -> Vec<&str> {
         let keys = self.keys_by_name.get_or_init(|| {
             let mut keys: Vec<Rc<str>> = self.files.keys().cloned().collect();
-            keys.sort_unstable_by(|a, b| file_name(a).cmp(file_name(b)));
+            keys.sort_unstable_by(|a, b| file_name(name_of(a)).cmp(file_name(name_of(b))));
             keys
         });
         // A path can only be a segment suffix of one that has the same last segment.
         let name = file_name(path);
-        let first = keys.partition_point(|key| file_name(key) < name);
-        let count = keys[first..].partition_point(|key| file_name(key) == name);
+        let first = keys.partition_point(|key| file_name(name_of(key)) < name);
+        let count = keys[first..].partition_point(|key| file_name(name_of(key)) == name);
         keys[first..first + count]
             .iter()
             .map(|key| &**key)
-            .filter(|key| is_matching_path(key, path))
+            .filter(|key| is_matching_path(name_of(key), path))
             .collect()
     }
 
     /// Adds a file that is not in the store yet.
     fn add_file(&mut self, file_path: &str) -> &mut FileCoverage {
         self.keys_by_name.take();
+        self.has_full_paths |= full_of(file_path).is_some();
         self.files.entry(Rc::from(file_path)).or_default()
     }
 }
@@ -172,6 +189,37 @@ impl FileCoverage {
     }
 }
 
+/// The key of a file for which the report's source gives a `full` path besides the
+/// `name`. Files are matched by name. `\0` is not a legal XML character, so it
+/// cannot be part of either one.
+pub(crate) fn source_key(name: &str, full: &str) -> String {
+    format!("{name}\0{full}")
+}
+
+fn name_of(key: &str) -> &str {
+    key.split_once('\0').map_or(key, |(name, _)| name)
+}
+
+fn full_of(key: &str) -> Option<&str> {
+    key.split_once('\0').map(|(_, full)| full)
+}
+
+/// Drops the entries that their full path places away from `path`, but only when the
+/// full path of another one places it there. Entries without one are always kept.
+fn narrow_by_full_path(matches: &mut Vec<&str>, path: &str) {
+    let exact = matches.iter().any(|key| full_of(key) == Some(path));
+    let is_there = |full: &str| {
+        if exact {
+            full == path
+        } else {
+            is_matching_path(full, path)
+        }
+    };
+    if matches.iter().any(|key| full_of(key).is_some_and(is_there)) {
+        matches.retain(|key| full_of(key).is_none_or(is_there));
+    }
+}
+
 fn file_name(path: &str) -> &str {
     path.rfind('/').map_or(path, |slash| &path[slash + 1..])
 }
@@ -193,7 +241,7 @@ fn is_segment_suffix(full: &str, suffix: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_matching_path, CoverageStore};
+    use super::{is_matching_path, name_of, CoverageStore};
     use crate::coverage::CoverageSink;
 
     #[test]
@@ -345,6 +393,11 @@ mod tests {
             "app/src/a.rs",
             "/build/app/src/a.rs",
             "C:/app/src/a.rs",
+            "a.rs\0src/a.rs",
+            "a.rs\0lib/x/a.rs",
+            "./a.rs\0src/a.rs",
+            "src/a.rs\0app/src/a.rs",
+            "b.rs\0src/b.rs",
         ];
         let mut store = CoverageStore::default();
         for (index, key) in shapes.iter().enumerate() {
@@ -357,10 +410,11 @@ mod tests {
         }
 
         let mut matched = 0;
-        for path in shapes {
+        // A diff path is a name, never a whole key.
+        for path in shapes.map(name_of) {
             let mut expected: Vec<&str> = shapes
                 .into_iter()
-                .filter(|key| is_matching_path(key, path))
+                .filter(|key| is_matching_path(name_of(key), path))
                 .collect();
             expected.sort_unstable();
             let mut found = store.matching_keys(path);
