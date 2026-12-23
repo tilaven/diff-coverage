@@ -122,6 +122,8 @@ fn read_attribute_any(
 fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Option<(u32, u32)>> {
     let mut number: Option<u32> = None;
     let mut hits: Option<u32> = None;
+    // OpenClover conditionals have no `count`, only how often each branch ran.
+    let mut branch_hits: Option<u32> = None;
     let mut line_type: Option<String> = None;
 
     for attr in event.attributes() {
@@ -139,6 +141,12 @@ fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Opt
                     .map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
                 hits = parse_u32_lossy(&value);
             }
+            b"truecount" | b"falsecount" => {
+                let value = attr
+                    .unescape_value()
+                    .map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
+                branch_hits = branch_hits.max(parse_u32_lossy(&value));
+            }
             b"type" => {
                 let value = attr
                     .unescape_value()
@@ -155,7 +163,7 @@ fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Opt
         }
     }
 
-    match (number, hits) {
+    match (number, hits.or(branch_hits)) {
         (Some(number), Some(hits)) => Ok(Some((number, hits))),
         _ => Ok(None),
     }
@@ -247,6 +255,28 @@ mod tests {
             .parse(Cursor::new(xml), &mut store)
             .expect("parse clover");
         store
+    }
+
+    #[test]
+    fn measures_conditional_lines_without_count() {
+        let store = parse_str(
+            r#"<coverage><file name="a.java">
+                <line num="1" type="cond" truecount="1" falsecount="0"/>
+                <line num="2" type="cond" truecount="0" falsecount="3"></line>
+                <line num="3" type="cond" truecount="0" falsecount="0"/>
+                <line num="4" type="cond" truecount="0" falsecount="0" count="2"/>
+                <line num="5" type="cond" count="0" truecount="1" falsecount="1"/>
+                <line num="6" type="method" truecount="1" falsecount="1"/>
+                <line num="7" type="stmt"/>
+            </file></coverage>"#,
+        );
+
+        let coverage = store
+            .file_coverage("a.java")
+            .expect("lookup")
+            .expect("file coverage");
+        assert_eq!(coverage.measured_lines, vec![1, 2, 3, 4, 5]);
+        assert_eq!(coverage.covered_lines, vec![1, 2, 4]);
     }
 
     #[test]
