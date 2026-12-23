@@ -2,7 +2,7 @@ use std::io::{BufReader, Error, ErrorKind, Read, Result};
 use std::path::Path;
 
 use super::{detect_format, parse_u32_lossy, CoverageParser, CoverageSink, Format};
-use crate::util::path::normalize_path;
+use crate::util::path::{current_dir, normalize_path};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
@@ -140,8 +140,8 @@ fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Opt
 fn normalize_coverage_path(path: &str) -> String {
     let path_obj = Path::new(path);
     if path_obj.is_absolute() {
-        if let Ok(cwd) = std::env::current_dir() {
-            if let Ok(stripped) = path_obj.strip_prefix(&cwd) {
+        if let Some(cwd) = current_dir() {
+            if let Ok(stripped) = path_obj.strip_prefix(cwd) {
                 return normalize_path(&stripped.to_string_lossy());
             }
         }

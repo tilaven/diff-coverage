@@ -5,7 +5,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 
 use super::{detect_format, parse_u32_lossy, CoverageParser, CoverageSink, Format};
-use crate::util::path::normalize_path;
+use crate::util::path::{current_dir, normalize_path};
 
 pub struct CloverParser;
 
@@ -172,8 +172,8 @@ fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Opt
 fn normalize_coverage_path(path: &str) -> String {
     let path_obj = Path::new(path);
     if path_obj.is_absolute() {
-        if let Ok(cwd) = std::env::current_dir() {
-            if let Ok(stripped) = path_obj.strip_prefix(&cwd) {
+        if let Some(cwd) = current_dir() {
+            if let Ok(stripped) = path_obj.strip_prefix(cwd) {
                 return normalize_path(&stripped.to_string_lossy());
             }
         }
@@ -293,6 +293,18 @@ mod tests {
         assert!(store.files["src/a/index.js"].is_covered(1));
         assert!(!store.files["src/b/index.js"].is_covered(1));
         assert!(store.files.contains_key("src/c/empty.js"));
+    }
+
+    #[test]
+    fn makes_absolute_paths_below_the_working_directory_relative() {
+        let cwd = std::env::current_dir().expect("cwd");
+        let inside = cwd.join("src/a.js").display().to_string();
+        let store = parse_str(&format!(
+            r#"<coverage><file name="{inside}"/><file name="/elsewhere/b.js"/></coverage>"#
+        ));
+
+        assert!(store.files.contains_key("src/a.js"));
+        assert!(store.files.contains_key("/elsewhere/b.js"));
     }
 
     #[test]
