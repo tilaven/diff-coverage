@@ -1,6 +1,8 @@
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::rc::Rc;
 
 use owo_colors::OwoColorize;
 
@@ -8,7 +10,10 @@ use super::CoverageSink;
 
 #[derive(Default)]
 pub struct CoverageStore {
-    pub files: HashMap<String, FileCoverage>,
+    pub files: HashMap<Rc<str>, FileCoverage>,
+    /// The keys of `files` ordered by last path segment, built by the first
+    /// lookup that needs it.
+    keys_by_name: OnceCell<Vec<Rc<str>>>,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -52,23 +57,17 @@ impl CoverageStore {
             return Ok(Some(Cow::Borrowed(coverage)));
         }
 
-        let mut matches = Vec::new();
-        for key in self.files.keys() {
-            if is_segment_suffix(key, path) || is_segment_suffix(path, key) {
-                matches.push(key);
-            }
-        }
+        let mut matches = self.matching_keys(path);
 
         match matches.len() {
             0 => Ok(None),
             1 => Ok(self.files.get(matches[0]).map(Cow::Borrowed)),
             _ => {
                 matches.sort_unstable();
-                let names: Vec<&str> = matches.iter().map(|key| key.as_str()).collect();
                 eprintln!(
                     "{} '{path}' matches several coverage entries, merging: {}",
                     "Warning:".yellow().bold(),
-                    names.join(", ")
+                    matches.join(", ")
                 );
                 let mut merged = FileCoverage::default();
                 for key in matches {
@@ -78,13 +77,35 @@ impl CoverageStore {
             }
         }
     }
+
+    fn matching_keys(&self, path: &str) -> Vec<&str> {
+        let keys = self.keys_by_name.get_or_init(|| {
+            let mut keys: Vec<Rc<str>> = self.files.keys().cloned().collect();
+            keys.sort_unstable_by(|a, b| file_name(a).cmp(file_name(b)));
+            keys
+        });
+        // A path can only be a segment suffix of one that has the same last segment.
+        let name = file_name(path);
+        let first = keys.partition_point(|key| file_name(key) < name);
+        let count = keys[first..].partition_point(|key| file_name(key) == name);
+        keys[first..first + count]
+            .iter()
+            .map(|key| &**key)
+            .filter(|key| is_matching_path(key, path))
+            .collect()
+    }
+
+    /// Adds a file that is not in the store yet.
+    fn add_file(&mut self, file_path: &str) -> &mut FileCoverage {
+        self.keys_by_name.take();
+        self.files.entry(Rc::from(file_path)).or_default()
+    }
 }
 
 impl CoverageSink for CoverageStore {
     fn on_file(&mut self, file_path: &str) {
         if !self.files.contains_key(file_path) {
-            self.files
-                .insert(file_path.to_string(), FileCoverage::default());
+            self.add_file(file_path);
         }
     }
 
@@ -92,11 +113,7 @@ impl CoverageSink for CoverageStore {
         // Not `entry`, which needs an owned key even when the file is already there.
         match self.files.get_mut(file_path) {
             Some(coverage) => coverage.record_line(line, hits),
-            None => self
-                .files
-                .entry(file_path.to_string())
-                .or_default()
-                .record_line(line, hits),
+            None => self.add_file(file_path).record_line(line, hits),
         }
     }
 }
@@ -155,6 +172,14 @@ impl FileCoverage {
     }
 }
 
+fn file_name(path: &str) -> &str {
+    path.rfind('/').map_or(path, |slash| &path[slash + 1..])
+}
+
+fn is_matching_path(key: &str, path: &str) -> bool {
+    is_segment_suffix(key, path) || is_segment_suffix(path, key)
+}
+
 /// True when `suffix` is made of the last whole path segments of `full`.
 fn is_segment_suffix(full: &str, suffix: &str) -> bool {
     let full = full.trim_start_matches("./");
@@ -168,7 +193,7 @@ fn is_segment_suffix(full: &str, suffix: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::CoverageStore;
+    use super::{is_matching_path, CoverageStore};
     use crate::coverage::CoverageSink;
 
     #[test]
@@ -286,6 +311,75 @@ mod tests {
             .file_coverage("src/empty.rs")
             .expect("lookup")
             .is_some());
+    }
+
+    #[test]
+    fn lookup_matches_the_same_entries_as_checking_every_one() {
+        let shapes = [
+            "",
+            ".",
+            "..",
+            "/",
+            "./",
+            "a.rs",
+            "./a.rs",
+            "././a.rs",
+            "/a.rs",
+            "/./a.rs",
+            ".//a.rs",
+            "../a.rs",
+            "a.rs/",
+            "a.rs/b.rs",
+            "b.rs",
+            "xa.rs",
+            "src/",
+            "app/src/",
+            "src/a.rs",
+            "/src/a.rs",
+            "./src/a.rs",
+            "src//a.rs",
+            "src/./a.rs",
+            "xsrc/a.rs",
+            "src/xa.rs",
+            "lib/a.rs",
+            "app/src/a.rs",
+            "/build/app/src/a.rs",
+            "C:/app/src/a.rs",
+        ];
+        let mut store = CoverageStore::default();
+        for (index, key) in shapes.iter().enumerate() {
+            // Both ways of adding a file.
+            if index % 2 == 0 {
+                store.on_file(key);
+            } else {
+                store.on_line(key, 1, 1);
+            }
+        }
+
+        let mut matched = 0;
+        for path in shapes {
+            let mut expected: Vec<&str> = shapes
+                .into_iter()
+                .filter(|key| is_matching_path(key, path))
+                .collect();
+            expected.sort_unstable();
+            let mut found = store.matching_keys(path);
+            found.sort_unstable();
+
+            matched += found.len();
+            assert_eq!(found, expected, "{path:?}");
+        }
+        assert!(matched > shapes.len());
+    }
+
+    #[test]
+    fn files_added_after_a_lookup_are_found() {
+        let mut store = CoverageStore::default();
+        store.on_line("src/a.rs", 1, 1);
+        assert!(store.file_coverage("b.rs").expect("lookup").is_none());
+
+        store.on_line("src/b.rs", 1, 1);
+        assert!(store.file_coverage("b.rs").expect("lookup").is_some());
     }
 
     #[test]
