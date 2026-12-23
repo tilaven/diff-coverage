@@ -47,6 +47,10 @@ pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<Chan
     let mut files: HashMap<String, Vec<u32>> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut current_path: Option<String> = None;
+    // What the header of the file being read says about its old side (from
+    // `--- `, else the start of `diff --git`) and its name after a rename.
+    let mut old_name: Option<String> = None;
+    let mut renamed_to: Option<String> = None;
     let mut new_line: u32 = 0;
     // Lines of the current hunk still to be read, as announced by its header.
     let mut old_left: u32 = 0;
@@ -98,14 +102,47 @@ pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<Chan
             }
         }
 
+        if let Some(names) = text.strip_prefix("diff --git ") {
+            // Only the first directory is needed, so where the old name ends
+            // does not matter.
+            old_name = Some(names.trim_start_matches('"').to_string());
+            renamed_to = None;
+            continue;
+        }
+
+        if let Some(header) = text.strip_prefix("--- ") {
+            let path = header_path(header);
+            // A new file: keep what `diff --git` said.
+            if path != "/dev/null" {
+                old_name = Some(path);
+            }
+            continue;
+        }
+
+        // The new name of a rename or copy, always without a prefix.
+        if let Some(name) = line
+            .strip_prefix("rename to ")
+            .or_else(|| line.strip_prefix("copy to "))
+        {
+            renamed_to = Some(header_path(name));
+            continue;
+        }
+
         if let Some(header) = line.strip_prefix("+++ ") {
             let path = header_path(header);
+            let old_name = old_name.take();
+            let renamed_to = renamed_to.take();
             if path == "/dev/null" {
                 current_path = None;
                 continue;
             }
 
-            let normalized = path.strip_prefix("b/").unwrap_or(&path).to_string();
+            // Inside a submodule the rename lines also leave out its directory,
+            // so take their name only if `+++` agrees.
+            let normalized = match renamed_to {
+                Some(name) if name == path => name,
+                _ => strip_side_prefix(&path, old_name.as_deref()).to_string(),
+            };
 
             if !files.contains_key(&normalized) {
                 order.push(normalized.clone());
@@ -174,6 +211,33 @@ fn is_diff_line(line: &str) -> bool {
         || between("Submodule ", " contains modified content")
         || between("Submodule ", " contains untracked content")
         || (line.starts_with("Submodule ") && line.contains(".."))
+}
+
+/// The letter of the directory git puts in front of a name: `a/` and `b/`, or
+/// with `diff.mnemonicPrefix` one of `c/ i/ o/ w/` (`1/ 2/` with `--no-index`).
+fn side_prefix(name: &str) -> Option<u8> {
+    match name.as_bytes() {
+        [letter @ (b'a' | b'b' | b'c' | b'i' | b'o' | b'w' | b'1' | b'2'), b'/', ..] => {
+            Some(*letter)
+        }
+        _ => None,
+    }
+}
+
+/// Removes the prefix from a new-side name, but only if the old side shows that
+/// there is one: without prefixes (`--no-prefix`) both sides start the same.
+fn strip_side_prefix<'a>(new: &'a str, old: Option<&str>) -> &'a str {
+    let is_prefix = match (old.map(side_prefix), side_prefix(new)) {
+        (Some(Some(old)), Some(new)) => old != new,
+        // No old side to compare with.
+        (None, Some(new)) => new == b'b',
+        _ => false,
+    };
+    if is_prefix {
+        &new[2..]
+    } else {
+        new
+    }
 }
 
 /// File name from the rest of a `+++ ` line. git C-quotes unusual names; an
@@ -438,6 +502,70 @@ diff --git a/a.c b/a.c
 ";
         let results = parse_unified_diff(Cursor::new(diff)).expect("parse diff");
         assert_eq!(results[0].changed_lines, vec![1]);
+    }
+
+    #[test]
+    fn strips_a_prefix_only_when_both_sides_show_one() {
+        // Each case is the header lines git or diff print for one file.
+        for (header, expected) in [
+            ("diff --git a/b/f.py b/b/f.py\n--- a/b/f.py\n+++ b/b/f.py", "b/f.py"),
+            // --no-prefix
+            ("diff --git b/f.py b/f.py\n--- b/f.py\n+++ b/f.py", "b/f.py"),
+            ("diff --git b/f.py b/f.py\nnew file mode 100644\n--- /dev/null\n+++ b/f.py", "b/f.py"),
+            ("diff --git i/f.py i/f.py\n--- i/f.py\n+++ i/f.py", "i/f.py"),
+            ("diff --git my file.py my file.py\n--- my file.py\t\n+++ my file.py\t", "my file.py"),
+            // Default prefixes on a new file, a spaced and a quoted name.
+            ("diff --git a/b/f.py b/b/f.py\n--- /dev/null\n+++ b/b/f.py", "b/f.py"),
+            ("diff --git a/my file.py b/my file.py\n--- a/my file.py\t\n+++ b/my file.py\t", "my file.py"),
+            ("diff --git \"a/\\305\\274.py\" \"b/\\305\\274.py\"\n--- /dev/null\n+++ \"b/\\305\\274.py\"", "ż.py"),
+            // diff.mnemonicPrefix: worktree, --cached, HEAD, blob, --no-index, -R
+            ("diff --git i/f.py w/f.py\n--- i/f.py\n+++ w/f.py", "f.py"),
+            ("diff --git c/f.py i/f.py\n--- /dev/null\n+++ i/f.py", "f.py"),
+            ("diff --git c/f.py w/f.py\n--- c/f.py\n+++ w/f.py", "f.py"),
+            ("diff --git o/f.py w/f.py\n--- o/f.py\n+++ w/f.py", "f.py"),
+            ("diff --git 1/f.py 2/f.py\n--- /dev/null\n+++ 2/f.py", "f.py"),
+            ("diff --git w/f.py i/f.py\n--- w/f.py\n+++ i/f.py", "f.py"),
+            // Renames and copies name the new path without a prefix.
+            ("diff --git a/a/x b/b/x\nrename from a/x\nrename to b/x\n--- a/a/x\n+++ b/b/x", "b/x"),
+            ("diff --git a/x b/x\nrename from a/x\nrename to b/x\n--- a/x\n+++ b/x", "b/x"),
+            ("diff --git a/x b/y\ncopy from x\ncopy to y\n--- a/x\n+++ b/y", "y"),
+            // Inside a submodule they also leave out its directory.
+            ("diff --git a/lib/d/old.py b/lib/d/new.py\nrename from d/old.py\nrename to d/new.py\n--- a/lib/d/old.py\n+++ b/lib/d/new.py", "lib/d/new.py"),
+            ("diff --git x y\nrename from x\nrename to \"b/\\305\\274\"\n--- x\n+++ \"b/\\305\\274\"", "b/ż"),
+            // diff -ru
+            ("diff -ru a/f.py b/f.py\n--- a/f.py\t2026-01-02\n+++ b/f.py\t2026-01-02", "f.py"),
+            ("diff -ru old/f.py new/f.py\n--- old/f.py\n+++ new/f.py", "new/f.py"),
+            ("--- f.py.orig\n+++ b/f.py", "b/f.py"),
+            // No old side at all.
+            ("+++ b/f.py", "f.py"),
+            ("\u{feff}diff --git b/f.py b/f.py\n--- /dev/null\n+++ b/f.py", "b/f.py"),
+        ] {
+            let diff = format!("{header}\n@@ -0,0 +1 @@\n+x\n");
+            let results = parse_unified_diff(Cursor::new(&diff)).expect("parse diff");
+            assert_eq!(results[0].path, expected, "{header:?}");
+        }
+    }
+
+    #[test]
+    fn header_of_one_file_does_not_affect_the_next() {
+        let diff = "\
+diff --git a/x b/y
+similarity index 100%
+rename from x
+rename to y
+diff --git a/e b/e
+new file mode 100644
+--- a/f.py
++++ b/f.py
+@@ -0,0 +1 @@
++x
++++ b/g.py
+@@ -0,0 +1 @@
++x
+";
+        let results = parse_unified_diff(Cursor::new(diff)).expect("parse diff");
+        let paths: Vec<&str> = results.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["f.py", "g.py"]);
     }
 
     /// Paths reported for a single added line under the given `+++ ` line.

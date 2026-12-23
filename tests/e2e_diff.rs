@@ -10,19 +10,21 @@ fn temp_path(extension: &str) -> std::path::PathBuf {
     ))
 }
 
-/// Runs the CLI on `diff` with a report in which line 1 of `covered` is hit, and
-/// returns the changed and covered line totals.
-fn totals(diff: &[u8], covered: &str) -> (u64, u64) {
+/// Runs the CLI on `diff` with a report that has line 1 of each file, hit that
+/// many times, and returns the changed and covered line totals.
+fn totals(diff: &[u8], files: &[(&str, u32)]) -> (u64, u64) {
     let diff_path = temp_path("diff");
     std::fs::write(&diff_path, diff).expect("write diff");
     let coverage_path = temp_path("xml");
+    let classes: String = files
+        .iter()
+        .map(|(name, hits)| {
+            format!(r#"<class filename="{name}"><lines><line number="1" hits="{hits}"/></lines></class>"#)
+        })
+        .collect();
     std::fs::write(
         &coverage_path,
-        format!(
-            r#"<coverage><packages><package><classes>
-<class filename="{covered}"><lines><line number="1" hits="1"/></lines></class>
-</classes></package></packages></coverage>"#
-        ),
+        format!("<coverage><packages><package><classes>{classes}</classes></package></packages></coverage>"),
     )
     .expect("write coverage");
     let report_path = temp_path("json");
@@ -58,5 +60,13 @@ fn e2e_diff_accepts_source_lines_that_are_not_utf8() {
     let diff =
         b"diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -0,0 +1 @@\n+name = \"Jos\xe9\"\n";
 
-    assert_eq!(totals(diff, "a.py"), (1, 1));
+    assert_eq!(totals(diff, &[("a.py", 1)]), (1, 1));
+}
+
+#[test]
+fn e2e_diff_keeps_a_real_b_directory_without_prefixes() {
+    let diff = b"diff --git b/foo.py b/foo.py\n--- b/foo.py\n+++ b/foo.py\n@@ -0,0 +1 @@\n+x = 1\n";
+
+    // With `b/` stripped the lines would be looked up in the other file.
+    assert_eq!(totals(diff, &[("b/foo.py", 1), ("foo.py", 0)]), (1, 1));
 }
