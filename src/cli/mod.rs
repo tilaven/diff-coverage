@@ -128,12 +128,18 @@ pub struct CliOptions {
 #[derive(Debug, Clone)]
 struct RegexList(Vec<Regex>);
 
-fn parse_regex_list(raw: &str) -> Result<RegexList, regex::Error> {
+fn parse_regex_list(raw: &str) -> Result<RegexList, String> {
+    // An empty regex matches every path, so it would skip every file.
+    if raw.is_empty() {
+        return Err("the regex cannot be empty".to_string());
+    }
     split_regex_list(raw)
         .into_iter()
+        .filter(|piece| !piece.is_empty())
         .map(Regex::new)
         .collect::<Result<_, _>>()
         .map(RegexList)
+        .map_err(|err| err.to_string())
 }
 
 /// Splits a comma-separated list of regexes, keeping the commas that are part
@@ -461,6 +467,13 @@ mod tests {
         assert_eq!(skip_patterns(r"a\\,b"), [r"a\\", "b"]);
         assert_eq!(skip_patterns("a},b]"), ["a}", "b]"]);
         assert_eq!(skip_patterns("ą{1,2},ż"), ["ą{1,2}", "ż"]);
+    }
+
+    #[test]
+    fn ignores_empty_skip_list_items() {
+        assert_eq!(skip_patterns("a,"), ["a"]);
+        assert_eq!(skip_patterns(",a,,b"), ["a", "b"]);
+        assert!(skip_patterns(",").is_empty());
     }
 
     #[test]

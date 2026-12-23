@@ -134,3 +134,34 @@ fn gitlab_fingerprints_are_stable() {
     // FNV-1a 64 of "a.py\x001".
     assert_eq!(report[0]["fingerprint"], "68d55646390383a6");
 }
+
+#[test]
+fn skip_coverage_path_ignores_empty_list_items() {
+    for list in ["vendor/,", ",vendor/", "vendor/,,other/", ","] {
+        let output = run(
+            "src/a.py",
+            0,
+            1,
+            &["--skip-coverage-path", list, "--fail-under", "100"],
+        );
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(1), "{list}: {stdout}");
+        assert!(
+            stdout.contains("Changed lines covered: 0/1"),
+            "{list}: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn skip_coverage_path_rejects_an_empty_argument() {
+    let output = run("src/a.py", 0, 1, &["--skip-coverage-path", ""]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "stderr: {stderr}");
+    assert!(
+        stderr.contains("--skip-coverage-path") && stderr.contains("empty"),
+        "stderr: {stderr}"
+    );
+}
