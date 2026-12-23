@@ -4,7 +4,7 @@ use std::path::Path;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
-use super::{CoverageParser, CoverageSink};
+use super::{parse_u32_lossy, CoverageParser, CoverageSink};
 use crate::util::path::normalize_path;
 
 pub struct CloverParser;
@@ -162,15 +162,6 @@ fn normalize_coverage_path(path: &str) -> String {
         }
     }
     normalize_path(path)
-}
-
-fn parse_u32_lossy(value: &str) -> Option<u32> {
-    value.parse().ok().or_else(|| {
-        value
-            .parse::<f64>()
-            .ok()
-            .map(|parsed| parsed.max(0.0) as u32)
-    })
 }
 
 #[cfg(test)]

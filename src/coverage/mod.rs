@@ -22,6 +22,16 @@ pub trait CoverageSink {
     fn on_line(&mut self, file_path: &str, line: u32, hits: u32);
 }
 
+/// Parses a hit count, saturating values that overflow `u32` instead of rejecting them.
+pub(crate) fn parse_u32_lossy(value: &str) -> Option<u32> {
+    value.parse().ok().or_else(|| {
+        value
+            .parse::<f64>()
+            .ok()
+            .map(|parsed| parsed.max(0.0) as u32)
+    })
+}
+
 pub fn analyze_changed_coverage(
     changed_files: &[ChangedFile],
     coverage: &CoverageStore,

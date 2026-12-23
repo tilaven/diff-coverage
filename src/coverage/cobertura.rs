@@ -1,7 +1,7 @@
 use std::io::{BufReader, Error, ErrorKind, Read, Result};
 use std::path::Path;
 
-use super::{CoverageParser, CoverageSink};
+use super::{parse_u32_lossy, CoverageParser, CoverageSink};
 use crate::util::path::normalize_path;
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -120,7 +120,7 @@ fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Opt
                 let value = attr
                     .unescape_value()
                     .map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
-                hits = value.parse().ok();
+                hits = parse_u32_lossy(&value);
             }
             _ => {}
         }
@@ -186,5 +186,34 @@ mod tests {
             .expect("file coverage");
         assert_eq!(coverage.measured_lines, vec![11, 16]);
         assert!(coverage.covered_lines.is_empty());
+    }
+
+    #[test]
+    fn measures_hits_above_u32_max_as_covered() {
+        let xml = r#"<?xml version="1.0"?>
+<coverage>
+  <packages>
+    <package>
+      <classes>
+        <class filename="Big.php">
+          <lines>
+            <line number="3" hits="5000000000"/>
+          </lines>
+        </class>
+      </classes>
+    </package>
+  </packages>
+</coverage>"#;
+        let mut store = CoverageStore::default();
+        CoberturaParser
+            .parse(Cursor::new(xml), &mut store)
+            .expect("parse cobertura");
+
+        let coverage = store
+            .file_coverage("Big.php")
+            .expect("lookup")
+            .expect("file coverage");
+        assert_eq!(coverage.measured_lines, vec![3]);
+        assert_eq!(coverage.covered_lines, vec![3]);
     }
 }
