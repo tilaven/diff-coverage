@@ -33,9 +33,23 @@ impl CoverageParser for CoberturaParser {
         xml.config_mut().trim_text(true);
         let mut buf = Vec::new();
         let mut current_file: Option<String> = None;
+        // quick-xml reports a plain Eof for a document cut off between tags.
+        let mut depth = 0usize;
+        let mut has_element = false;
 
         loop {
-            match xml.read_event_into(&mut buf) {
+            let event = xml.read_event_into(&mut buf);
+            match &event {
+                Ok(Event::Start(_)) => {
+                    depth += 1;
+                    has_element = true;
+                }
+                Ok(Event::Empty(_)) => has_element = true,
+                // An End without a matching Start is already an error.
+                Ok(Event::End(_)) => depth -= 1,
+                _ => {}
+            }
+            match event {
                 Ok(Event::Start(event)) => match event.name().as_ref() {
                     b"class" => {
                         if let Some(path) = read_attribute(&event, b"filename")? {
@@ -74,7 +88,13 @@ impl CoverageParser for CoberturaParser {
                         current_file = None;
                     }
                 }
-                Ok(Event::Eof) => break,
+                Ok(Event::Eof) if depth == 0 && has_element => break,
+                Ok(Event::Eof) => {
+                    return Err(Error::new(
+                        ErrorKind::InvalidData,
+                        "Failed to parse Cobertura XML: truncated or incomplete XML",
+                    ))
+                }
                 Err(err) => {
                     return Err(Error::new(
                         ErrorKind::InvalidData,
@@ -215,5 +235,40 @@ mod tests {
             .expect("file coverage");
         assert_eq!(coverage.measured_lines, vec![3]);
         assert_eq!(coverage.covered_lines, vec![3]);
+    }
+
+    #[test]
+    fn rejects_truncated_or_empty_xml() {
+        for xml in [
+            "",
+            r#"<?xml version="1.0"?>"#,
+            r#"<coverage><class filename="a.py"><lines><line number="1" hits="1"/>"#,
+            r#"<coverage><class filename="a.py"></class>
+"#,
+        ] {
+            let err = CoberturaParser
+                .parse(Cursor::new(xml), &mut CoverageStore::default())
+                .expect_err(xml);
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+            assert!(err.to_string().contains("truncated or incomplete XML"));
+        }
+    }
+
+    #[test]
+    fn accepts_complete_xml_with_prolog_comments_and_trailing_whitespace() {
+        for xml in [
+            "<coverage/>",
+            r#"<?xml version="1.0"?>
+<!DOCTYPE coverage SYSTEM "coverage-04.dtd">
+<!-- head -->
+<coverage><class filename="a.py"/></coverage>
+<!-- tail -->
+
+"#,
+        ] {
+            CoberturaParser
+                .parse(Cursor::new(xml), &mut CoverageStore::default())
+                .expect(xml);
+        }
     }
 }
