@@ -78,13 +78,14 @@ pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedF
             }
         }
 
-        if let Some(path) = line.strip_prefix("+++ ") {
+        if let Some(header) = line.strip_prefix("+++ ") {
+            let path = header_path(header);
             if path == "/dev/null" {
                 current_path = None;
                 continue;
             }
 
-            let normalized = path.strip_prefix("b/").unwrap_or(path).to_string();
+            let normalized = path.strip_prefix("b/").unwrap_or(&path).to_string();
 
             if !files.contains_key(&normalized) {
                 order.push(normalized.clone());
@@ -123,6 +124,50 @@ pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedF
     }
 
     Ok(changed_files)
+}
+
+/// File name from the rest of a `+++ ` line. git C-quotes unusual names; an
+/// unquoted name ends at a tab, which git and GNU diff may put after it.
+fn header_path(header: &str) -> String {
+    header
+        .strip_prefix('"')
+        .and_then(unquote)
+        .unwrap_or_else(|| {
+            let end = header.find('\t').unwrap_or(header.len());
+            header[..end].to_string()
+        })
+}
+
+/// Decodes a C-quoted string (opening quote already removed) up to its closing
+/// quote. Returns `None` if it is malformed.
+fn unquote(quoted: &str) -> Option<String> {
+    let mut bytes = quoted.bytes();
+    let mut decoded = Vec::new();
+    let octal = |byte: u8| char::from(byte).to_digit(8).map(|digit| digit as u8);
+
+    loop {
+        let byte = match bytes.next()? {
+            b'"' => return Some(String::from_utf8_lossy(&decoded).into_owned()),
+            b'\\' => match bytes.next()? {
+                b'a' => 0x07,
+                b'b' => 0x08,
+                b't' => b'\t',
+                b'n' => b'\n',
+                b'v' => 0x0b,
+                b'f' => 0x0c,
+                b'r' => b'\r',
+                byte @ (b'"' | b'\\') => byte,
+                high @ b'0'..=b'3' => {
+                    let middle = octal(bytes.next()?)?;
+                    let low = octal(bytes.next()?)?;
+                    ((high - b'0') << 6) | (middle << 3) | low
+                }
+                _ => return None,
+            },
+            byte => byte,
+        };
+        decoded.push(byte);
+    }
 }
 
 fn parse_hunk_header(line: &str) -> Option<(u32, u32, u32, u32)> {
@@ -343,5 +388,55 @@ diff --git a/a.c b/a.c
 ";
         let results = parse_unified_diff(Cursor::new(diff)).expect("parse diff");
         assert_eq!(results[0].changed_lines, vec![1]);
+    }
+
+    /// Paths reported for a single added line under the given `+++ ` line.
+    fn paths_for(header: &str) -> Vec<String> {
+        let diff = format!("--- a/x\n{header}\n@@ -0,0 +1 @@\n+x\n");
+        let results = parse_unified_diff(Cursor::new(diff)).expect("parse diff");
+        results.into_iter().map(|file| file.path).collect()
+    }
+
+    #[test]
+    fn drops_tab_git_appends_after_names_with_spaces() {
+        assert_eq!(paths_for("+++ b/my file.py\t"), ["my file.py"]);
+    }
+
+    #[test]
+    fn drops_timestamp_after_path() {
+        assert_eq!(
+            paths_for("+++ src/a.py\t2026-01-02 03:04:05.000000000 +0000"),
+            ["src/a.py"]
+        );
+    }
+
+    #[test]
+    fn unquotes_c_quoted_paths() {
+        assert_eq!(
+            paths_for(r#"+++ "b/\305\274\303\263\305\202\304\207.py""#),
+            ["żółć.py"]
+        );
+        assert_eq!(paths_for(r#"+++ "b/back\\slash.py""#), [r"back\slash.py"]);
+        assert_eq!(paths_for(r#"+++ "b/tab\there\n.py""#), ["tab\there\n.py"]);
+        // git still appends the tab when a quoted name has a space in it.
+        assert_eq!(
+            paths_for("+++ \"b/say \\\"hi\\\".py\"\t"),
+            [r#"say "hi".py"#]
+        );
+        assert_eq!(
+            paths_for("+++ \"my file.py\"\t2026-01-02 03:04:05 +0000"),
+            ["my file.py"]
+        );
+    }
+
+    #[test]
+    fn keeps_malformed_quoted_path_as_is() {
+        assert_eq!(paths_for(r#"+++ "b/a.py"#), [r#""b/a.py"#]);
+        assert_eq!(paths_for(r#"+++ "b/\777""#), [r#""b/\777""#]);
+    }
+
+    #[test]
+    fn dev_null_with_timestamp_is_a_deletion() {
+        assert!(paths_for("+++ /dev/null\t1970-01-01 00:00:00 +0000").is_empty());
     }
 }
