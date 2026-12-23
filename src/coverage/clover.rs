@@ -39,7 +39,7 @@ impl CoverageParser for CloverParser {
                 Ok(Event::Start(event)) => match event.name().as_ref() {
                     b"file" => {
                         if let Some(path) =
-                            read_attribute_any(&event, &[b"name", b"path", b"filename"])?
+                            read_attribute_any(&event, &[b"path", b"filename", b"name"])?
                         {
                             let normalized = normalize_coverage_path(&path);
                             current_file = Some(normalized.clone());
@@ -58,7 +58,7 @@ impl CoverageParser for CloverParser {
                 Ok(Event::Empty(event)) => match event.name().as_ref() {
                     b"file" => {
                         if let Some(path) =
-                            read_attribute_any(&event, &[b"name", b"path", b"filename"])?
+                            read_attribute_any(&event, &[b"path", b"filename", b"name"])?
                         {
                             let normalized = normalize_coverage_path(&path);
                             sink.on_file(&normalized);
@@ -98,13 +98,16 @@ fn read_attribute_any(
     event: &quick_xml::events::BytesStart<'_>,
     keys: &[&[u8]],
 ) -> Result<Option<String>> {
-    for attr in event.attributes() {
-        let attr = attr.map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
-        if keys.iter().any(|key| attr.key.as_ref() == *key) {
-            let value = attr
-                .unescape_value()
-                .map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
-            return Ok(Some(value.into_owned()));
+    // `keys` are in priority order; attribute order in the XML does not matter.
+    for key in keys {
+        for attr in event.attributes() {
+            let attr = attr.map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
+            if attr.key.as_ref() == *key {
+                let value = attr
+                    .unescape_value()
+                    .map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
+                return Ok(Some(value.into_owned()));
+            }
         }
     }
     Ok(None)
@@ -230,6 +233,38 @@ mod tests {
             .expect("file coverage");
         assert!(!coverage.is_covered(9));
         assert!(coverage.is_covered(11));
+    }
+
+    fn parse_str(xml: &str) -> CoverageStore {
+        let mut store = CoverageStore::default();
+        CloverParser
+            .parse(Cursor::new(xml), &mut store)
+            .expect("parse clover");
+        store
+    }
+
+    #[test]
+    fn prefers_path_over_name_in_any_order() {
+        let store = parse_str(
+            r#"<coverage>
+                <file name="index.js" path="src/a/index.js"><line num="1" count="1"/></file>
+                <file path="src/b/index.js" name="index.js"><line num="1" count="0"/></file>
+                <file name="empty.js" path="src/c/empty.js"/>
+            </coverage>"#,
+        );
+
+        assert_eq!(store.files.len(), 3);
+        assert!(store.files["src/a/index.js"].is_covered(1));
+        assert!(!store.files["src/b/index.js"].is_covered(1));
+        assert!(store.files.contains_key("src/c/empty.js"));
+    }
+
+    #[test]
+    fn prefers_filename_over_name() {
+        let store =
+            parse_str(r#"<coverage><file name="index.js" filename="src/a/index.js"/></coverage>"#);
+
+        assert!(store.files.contains_key("src/a/index.js"));
     }
 
     #[test]
