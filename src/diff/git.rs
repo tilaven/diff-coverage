@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, BufRead};
 
+use owo_colors::OwoColorize;
+
 use super::types::ChangedFile;
 
 #[derive(Debug)]
@@ -48,12 +50,15 @@ pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<Chan
     let mut order: Vec<String> = Vec::new();
     let mut current_path: Option<String> = None;
     // What the header of the file being read says about its old side (from
-    // `--- `, else the start of `diff --git`) and its name after a rename.
+    // `--- `, else the start of `diff --git`), and its new name where a header
+    // line gives it without a prefix.
     let mut old_name: Option<String> = None;
-    let mut renamed_to: Option<String> = None;
+    let mut exact_name: Option<String> = None;
+    let mut has_combined = false;
     let mut new_line: u32 = 0;
-    // Lines of the current hunk still to be read, as announced by its header.
-    let mut old_left: u32 = 0;
+    // Lines of the current hunk still to be read, as announced by its header:
+    // one old side, or one for each parent in the combined diff of a merge.
+    let mut old_left: Vec<u32> = Vec::new();
     let mut new_left: u32 = 0;
     let mut blank = true;
     let mut is_diff = false;
@@ -74,39 +79,59 @@ pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<Chan
         blank = blank && text.trim().is_empty();
         is_diff = is_diff || is_diff_line(text);
 
-        if old_left > 0 || new_left > 0 {
-            match line.bytes().next() {
-                Some(b'+') => {
-                    if let Some(lines) = current_path.as_ref().and_then(|p| files.get_mut(p)) {
-                        lines.push(new_line);
+        if new_left > 0 || old_left.iter().any(|&left| left > 0) {
+            // "\ No newline at end of file"
+            if line.starts_with('\\') {
+                continue;
+            }
+            // Each line starts with one column per old side. Trailing spaces,
+            // and so whole columns, may have been stripped.
+            let columns = &line.as_bytes()[..line.len().min(old_left.len())];
+            if columns.iter().all(|c| matches!(c, b' ' | b'+' | b'-')) {
+                let removed = columns.contains(&b'-');
+                for (parent, left) in old_left.iter_mut().enumerate() {
+                    let column = columns.get(parent).copied().unwrap_or(b' ');
+                    // A removed line is in the sides marked `-`, a kept one in
+                    // the sides not marked `+`.
+                    if column == if removed { b'-' } else { b' ' } {
+                        *left = left.saturating_sub(1);
+                    }
+                }
+                if !removed {
+                    // In a merge, a line counts only if no parent has it (`++`):
+                    // the others were changed by the commits of one side, and
+                    // the combined diff shows just some of those.
+                    if columns.len() == old_left.len() && columns.iter().all(|&c| c == b'+') {
+                        if let Some(lines) = current_path.as_ref().and_then(|p| files.get_mut(p)) {
+                            lines.push(new_line);
+                        }
                     }
                     new_line = new_line.saturating_add(1);
                     new_left = new_left.saturating_sub(1);
-                    continue;
                 }
-                Some(b'-') => {
-                    old_left = old_left.saturating_sub(1);
-                    continue;
-                }
-                // Context. The leading space of an empty line may have been stripped.
-                Some(b' ') | None => {
-                    new_line = new_line.saturating_add(1);
-                    old_left = old_left.saturating_sub(1);
-                    new_left = new_left.saturating_sub(1);
-                    continue;
-                }
-                // "\ No newline at end of file"
-                Some(b'\\') => continue,
-                // The hunk is shorter than its header says.
-                _ => (old_left, new_left) = (0, 0),
+                continue;
             }
+            // The hunk is shorter than its header says.
+            old_left.clear();
+            new_left = 0;
         }
 
         if let Some(names) = text.strip_prefix("diff --git ") {
             // Only the first directory is needed, so where the old name ends
             // does not matter.
             old_name = Some(names.trim_start_matches('"').to_string());
-            renamed_to = None;
+            exact_name = None;
+            continue;
+        }
+
+        // The combined diff of a merge.
+        if let Some(name) = text
+            .strip_prefix("diff --cc ")
+            .or_else(|| text.strip_prefix("diff --combined "))
+        {
+            has_combined = true;
+            old_name = None;
+            exact_name = Some(header_path(name));
             continue;
         }
 
@@ -119,27 +144,28 @@ pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<Chan
             continue;
         }
 
-        // The new name of a rename or copy, always without a prefix.
+        // The new name of a rename or copy, without a prefix.
         if let Some(name) = line
             .strip_prefix("rename to ")
             .or_else(|| line.strip_prefix("copy to "))
         {
-            renamed_to = Some(header_path(name));
+            exact_name = Some(header_path(name));
             continue;
         }
 
         if let Some(header) = line.strip_prefix("+++ ") {
             let path = header_path(header);
             let old_name = old_name.take();
-            let renamed_to = renamed_to.take();
+            let exact_name = exact_name.take();
             if path == "/dev/null" {
                 current_path = None;
                 continue;
             }
 
-            // Inside a submodule the rename lines also leave out its directory,
-            // so take their name only if `+++` agrees.
-            let normalized = match renamed_to {
+            // Those header lines also leave out the directory a submodule diff
+            // or a custom `--dst-prefix` adds, so take their name only if `+++`
+            // agrees.
+            let normalized = match exact_name {
                 Some(name) if name == path => name,
                 _ => strip_side_prefix(&path, old_name.as_deref()).to_string(),
             };
@@ -157,12 +183,9 @@ pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<Chan
                 continue;
             };
 
-            let (_old_start, old_count, new_start, new_count) = parse_hunk_header(&line)
+            (new_line, new_left) = parse_hunk_header(&line, &mut old_left)
                 .ok_or_else(|| DiffParseError::InvalidHunkHeader(line.to_string()))?;
 
-            new_line = new_start;
-            old_left = old_count;
-            new_left = new_count;
             if let Some(lines) = files.get_mut(path) {
                 lines.reserve(4);
             }
@@ -172,6 +195,13 @@ pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<Chan
 
     if !blank && !is_diff {
         return Err(DiffParseError::NotADiff);
+    }
+    // A merge without conflicts can print one, and `--fail-under` then passes.
+    if has_combined && files.values().all(Vec::is_empty) {
+        eprintln!(
+            "{} the combined diff of a merge has no line that is new against every parent, so nothing was measured (to measure what the merge brings in, use `git diff <base> <merge>`)",
+            "Warning:".yellow().bold()
+        );
     }
 
     let mut changed_files = Vec::with_capacity(order.len());
@@ -284,15 +314,19 @@ fn unquote(quoted: &str) -> Option<String> {
     }
 }
 
-fn parse_hunk_header(line: &str) -> Option<(u32, u32, u32, u32)> {
-    let body = line.strip_prefix("@@ ")?;
+/// Reads `@@ -a,b +c,d @@`, or the header of a combined diff, which has one more
+/// `@` and `-` range for each extra parent. Stores the line count of each old
+/// side in `old_counts` and returns the start and line count of the new side.
+fn parse_hunk_header(line: &str, old_counts: &mut Vec<u32>) -> Option<(u32, u32)> {
+    let ats = line.bytes().take_while(|&byte| byte == b'@').count();
+    let body = line[ats..].strip_prefix(' ')?;
     let body = body.split(" @@").next()?;
     let mut parts = body.split_whitespace();
-    let old_part = parts.next()?;
-    let new_part = parts.next()?;
-    let (old_start, old_count) = parse_range(old_part, '-')?;
-    let (new_start, new_count) = parse_range(new_part, '+')?;
-    Some((old_start, old_count, new_start, new_count))
+    old_counts.clear();
+    for _ in 1..ats {
+        old_counts.push(parse_range(parts.next()?, '-')?.1);
+    }
+    parse_range(parts.next()?, '+')
 }
 
 fn parse_range(part: &str, prefix: char) -> Option<(u32, u32)> {
@@ -502,6 +536,127 @@ diff --git a/a.c b/a.c
 ";
         let results = parse_unified_diff(Cursor::new(diff)).expect("parse diff");
         assert_eq!(results[0].changed_lines, vec![1]);
+    }
+
+    fn parse(diff: &str) -> Vec<(String, Vec<u32>)> {
+        parse_unified_diff(Cursor::new(diff))
+            .expect("parse diff")
+            .into_iter()
+            .map(|file| (file.path, file.changed_lines))
+            .collect()
+    }
+
+    #[test]
+    fn counts_lines_a_merge_wrote_itself() {
+        // `git show` of a resolved conflict: `b-main` and `b-side` were replaced,
+        // `i-side` was taken from one side.
+        let diff = "\
+diff --cc f.py
+index 5c70c4b,652576c..5c0e303
+--- a/f.py
++++ b/f.py
+@@@ -1,5 -1,5 +1,6 @@@ def f():
+  a
+- b-main
+ -b-side
+++b-both
+++new
+  c
+  d
+  e
+@@@ -9,2 -9,2 +10,2 @@@
+- i
++ i-side
+  j
+diff --git a/g.py b/g.py
+--- a/g.py
++++ b/g.py
+@@ -1 +1,2 @@
+ a
++b
+";
+        assert_eq!(
+            parse(diff),
+            [("f.py".into(), vec![2, 3]), ("g.py".into(), vec![2])]
+        );
+    }
+
+    #[test]
+    fn parses_unresolved_conflict() {
+        // `git diff` during a conflict: only the markers are in neither side.
+        let diff = "\
+diff --cc f.py
+index 5c70c4b,652576c..0000000
+--- a/f.py
++++ b/f.py
+@@@ -1,3 -1,3 +1,7 @@@
+  a
+++<<<<<<< HEAD
+ +b-main
+++=======
++ b-side
+++>>>>>>> side
+  c
+";
+        assert_eq!(parse(diff), [("f.py".into(), vec![2, 4, 6])]);
+    }
+
+    #[test]
+    fn parses_octopus_merge() {
+        // Empty lines with their trailing spaces stripped, and a missing newline.
+        let diff = "\
+diff --combined x
+--- a/x
++++ b/x
+@@@@ -1,3 -1,3 -1,3 +1,5 @@@@
+  -o3
+ ++o1
++ +o2
+
++
++++evil
+  end
+\\ No newline at end of file
+";
+        assert_eq!(parse(diff), [("x".into(), vec![5])]);
+    }
+
+    #[test]
+    fn combined_diff_names_have_no_prefix() {
+        for (header, expected) in [
+            ("diff --cc b/x\n--- b/x\n+++ b/x", "b/x"),
+            ("diff --cc b/x\n--- /dev/null\n+++ b/x", "b/x"),
+            ("diff --combined b/x\n--- a/b/x\n+++ b/b/x", "b/x"),
+            ("diff --cc x\n--- i/x\n+++ w/x", "x"),
+            // --src-prefix and --dst-prefix that add a directory.
+            ("diff --cc d/x\n--- a/lib/d/x\n+++ b/lib/d/x", "lib/d/x"),
+            ("diff --cc x\n--- /dev/null\n+++ b/lib/x", "lib/x"),
+            (
+                "diff --cc \"\\305\\274\"\n--- \"a/\\305\\274\"\n+++ \"b/\\305\\274\"",
+                "ż",
+            ),
+        ] {
+            let diff = format!("{header}\n@@@ -1,0 -1,0 +1 @@@\n++x\n");
+            assert_eq!(parse(&diff), [(expected.into(), vec![1])], "{header:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_hunk_headers() {
+        for header in [
+            "@@",
+            "@@ -1 @@",
+            "@@@ -1 +1 @@@",
+            "@@@@ -1 -1 +1 @@@@",
+            "@@ -x +1 @@",
+        ] {
+            let diff = format!("--- a/x\n+++ b/x\n{header}\n");
+            let result = parse_unified_diff(Cursor::new(diff));
+            assert!(
+                matches!(result, Err(DiffParseError::InvalidHunkHeader(_))),
+                "{header:?}: {result:?}"
+            );
+        }
     }
 
     #[test]
