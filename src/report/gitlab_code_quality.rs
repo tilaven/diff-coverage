@@ -11,6 +11,7 @@ pub struct GitlabReportGenerator;
 #[derive(Serialize)]
 struct CodeQualityIssue {
     description: String,
+    check_name: &'static str,
     fingerprint: String,
     severity: String,
     location: IssueLocation,
@@ -35,6 +36,7 @@ pub fn render_report(report: &CoverageReport) -> Result<String, String> {
         for line in &file.uncovered_lines {
             issues.push(CodeQualityIssue {
                 description: format!("Uncovered changed line {line}."),
+                check_name: "uncovered-changed-line",
                 fingerprint: fingerprint_for(&file.path, *line),
                 severity: "minor".to_string(),
                 location: IssueLocation {
@@ -105,6 +107,7 @@ mod tests {
             .and_then(Value::as_str)
             .expect("description");
         assert!(description.contains("Uncovered changed line"));
+        assert_eq!(first["check_name"], "uncovered-changed-line");
         let severity = first
             .get("severity")
             .and_then(Value::as_str)

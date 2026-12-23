@@ -104,3 +104,25 @@ fn summary_truncates_and_json_stays_unrounded() {
 
     let _ = std::fs::remove_file(&report_path);
 }
+
+fn gitlab_report(file: &str, total: u32) -> serde_json::Value {
+    let report_path = temp_path("json");
+    let target = format!("gitlab={}", report_path.display());
+    let output = run(file, 0, total, &["--output", &target]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = std::fs::read_to_string(&report_path).expect("read report");
+    let _ = std::fs::remove_file(&report_path);
+    serde_json::from_str(&report).expect("parse json")
+}
+
+#[test]
+fn gitlab_report_names_the_check() {
+    let report = gitlab_report("a.py", 2);
+
+    assert_eq!(report[0]["check_name"], "uncovered-changed-line");
+    assert_eq!(report[1]["check_name"], "uncovered-changed-line");
+}
