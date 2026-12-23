@@ -81,21 +81,21 @@ cargo install diff-coverage
 
 ```bash
 docker run --rm -v "$PWD":/work -w /work tilaven/diff-coverage:<version>-alpine \
-  coverage.xml --diff-file diff.diff
+  diff-coverage coverage.xml --diff-file diff.diff
 ```
 
 Debian-based image (e.g. trixie) is available via versioned tags:
 
 ```bash
 docker run --rm -v "$PWD":/work -w /work tilaven/diff-coverage:<version>-debian-trixie \
-  coverage.xml --diff-file diff.diff
+  diff-coverage coverage.xml --diff-file diff.diff
 ```
 
 Minimal scratch image is available via versioned tags:
 
 ```bash
 docker run --rm -v "$PWD":/work -w /work tilaven/diff-coverage:<version>-scratch \
-  coverage.xml --diff-file diff.diff
+  diff-coverage coverage.xml --diff-file diff.diff
 ```
 
 ## Build
