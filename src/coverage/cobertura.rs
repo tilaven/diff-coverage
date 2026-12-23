@@ -189,8 +189,8 @@ mod tests {
             .file_coverage("Calculator.php")
             .expect("lookup")
             .expect("file coverage");
-        assert_eq!(coverage.measured_lines, vec![11, 16]);
-        assert!(coverage.covered_lines.is_empty());
+        assert_eq!(coverage.measured_lines(), vec![11, 16]);
+        assert!(coverage.covered_lines().is_empty());
     }
 
     #[test]
@@ -218,8 +218,8 @@ mod tests {
             .file_coverage("Big.php")
             .expect("lookup")
             .expect("file coverage");
-        assert_eq!(coverage.measured_lines, vec![3]);
-        assert_eq!(coverage.covered_lines, vec![3]);
+        assert_eq!(coverage.measured_lines(), vec![3]);
+        assert_eq!(coverage.covered_lines(), vec![3]);
     }
 
     #[test]

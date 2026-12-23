@@ -26,7 +26,6 @@ pub(crate) fn load_coverage_files(
             load_coverage_file(path, &mut store)?;
         }
     }
-    store.prepare_lookup();
     Ok(store)
 }
 

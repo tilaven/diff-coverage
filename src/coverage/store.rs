@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use owo_colors::OwoColorize;
@@ -9,14 +9,19 @@ use super::CoverageSink;
 #[derive(Default)]
 pub struct CoverageStore {
     pub files: HashMap<String, FileCoverage>,
-    normalized_ready: bool,
 }
 
 #[derive(Default, Clone, Debug)]
 pub struct FileCoverage {
-    pub measured_lines: Vec<u32>,
-    pub covered_lines: Vec<u32>,
-    dirty: bool,
+    /// Bitmaps of 64 lines each, keyed by `line / 64`: a line takes the same
+    /// bit however many records or reports repeat it.
+    blocks: BTreeMap<u32, LineBlock>,
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+struct LineBlock {
+    measured: u64,
+    covered: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,19 +44,12 @@ impl fmt::Display for CoverageLookupError {
 impl std::error::Error for CoverageLookupError {}
 
 impl CoverageStore {
-    pub fn prepare_lookup(&mut self) {
-        for coverage in self.files.values_mut() {
-            coverage.normalize_in_place();
-        }
-        self.normalized_ready = true;
-    }
-
     pub fn file_coverage<'a>(
         &'a self,
         path: &str,
     ) -> Result<Option<Cow<'a, FileCoverage>>, CoverageLookupError> {
-        if let Some(coverage) = self.coverage_for(path) {
-            return Ok(Some(coverage));
+        if let Some(coverage) = self.files.get(path) {
+            return Ok(Some(Cow::Borrowed(coverage)));
         }
 
         let mut matches = Vec::new();
@@ -63,7 +61,7 @@ impl CoverageStore {
 
         match matches.len() {
             0 => Ok(None),
-            1 => Ok(self.coverage_for(matches[0]).map(Some).unwrap_or(None)),
+            1 => Ok(self.files.get(matches[0]).map(Cow::Borrowed)),
             _ => {
                 matches.sort_unstable();
                 let names: Vec<&str> = matches.iter().map(|key| key.as_str()).collect();
@@ -74,35 +72,16 @@ impl CoverageStore {
                 );
                 let mut merged = FileCoverage::default();
                 for key in matches {
-                    if let Some(coverage) = self.coverage_for(key) {
-                        merged
-                            .measured_lines
-                            .extend(coverage.measured_lines.iter().copied());
-                        merged
-                            .covered_lines
-                            .extend(coverage.covered_lines.iter().copied());
-                    }
+                    merged.merge(&self.files[key]);
                 }
-                merged.dirty = true;
-                merged.normalize_in_place();
                 Ok(Some(Cow::Owned(merged)))
             }
         }
-    }
-
-    fn coverage_for<'a>(&'a self, key: &str) -> Option<Cow<'a, FileCoverage>> {
-        if self.normalized_ready {
-            return self.files.get(key).map(Cow::Borrowed);
-        }
-        self.files
-            .get(key)
-            .map(|coverage| Cow::Owned(coverage.clone().normalized()))
     }
 }
 
 impl CoverageSink for CoverageStore {
     fn on_file(&mut self, file_path: &str) {
-        self.normalized_ready = false;
         if !self.files.contains_key(file_path) {
             self.files
                 .insert(file_path.to_string(), FileCoverage::default());
@@ -110,7 +89,6 @@ impl CoverageSink for CoverageStore {
     }
 
     fn on_line(&mut self, file_path: &str, line: u32, hits: u32) {
-        self.normalized_ready = false;
         // Not `entry`, which needs an owned key even when the file is already there.
         match self.files.get_mut(file_path) {
             Some(coverage) => coverage.record_line(line, hits),
@@ -125,39 +103,55 @@ impl CoverageSink for CoverageStore {
 
 impl FileCoverage {
     pub fn record_line(&mut self, line: u32, hits: u32) {
-        self.measured_lines.push(line);
+        let block = self.blocks.entry(line / 64).or_default();
+        let bit = 1 << (line % 64);
+        block.measured |= bit;
         if hits > 0 {
-            self.covered_lines.push(line);
+            block.covered |= bit;
         }
-        self.dirty = true;
     }
 
     pub fn is_measured(&self, line: u32) -> bool {
-        if self.dirty {
-            return self.measured_lines.iter().any(|value| *value == line);
-        }
-        self.measured_lines.binary_search(&line).is_ok()
+        self.block(line).measured & (1 << (line % 64)) != 0
     }
 
     pub fn is_covered(&self, line: u32) -> bool {
-        if self.dirty {
-            return self.covered_lines.iter().any(|value| *value == line);
-        }
-        self.covered_lines.binary_search(&line).is_ok()
+        self.block(line).covered & (1 << (line % 64)) != 0
     }
 
-    pub fn normalized(mut self) -> Self {
-        self.normalize_in_place();
-        self
+    fn block(&self, line: u32) -> LineBlock {
+        self.blocks.get(&(line / 64)).copied().unwrap_or_default()
     }
 
-    fn normalize_in_place(&mut self) {
-        if !self.dirty {
-            return;
+    fn merge(&mut self, other: &Self) {
+        for (&key, other) in &other.blocks {
+            let block = self.blocks.entry(key).or_default();
+            block.measured |= other.measured;
+            block.covered |= other.covered;
         }
-        sort_and_dedup(&mut self.measured_lines);
-        sort_and_dedup(&mut self.covered_lines);
-        self.dirty = false;
+    }
+
+    #[cfg(test)]
+    pub fn measured_lines(&self) -> Vec<u32> {
+        self.lines_where(|block| block.measured)
+    }
+
+    #[cfg(test)]
+    pub fn covered_lines(&self) -> Vec<u32> {
+        self.lines_where(|block| block.covered)
+    }
+
+    #[cfg(test)]
+    fn lines_where(&self, bits: fn(&LineBlock) -> u64) -> Vec<u32> {
+        self.blocks
+            .iter()
+            .flat_map(|(&key, block)| {
+                let bits = bits(block);
+                (0..64)
+                    .filter(move |bit| bits & (1 << bit) != 0)
+                    .map(move |bit| key * 64 + bit)
+            })
+            .collect()
     }
 }
 
@@ -172,14 +166,9 @@ fn is_segment_suffix(full: &str, suffix: &str) -> bool {
             .is_some_and(|head| head.is_empty() || head.ends_with('/'))
 }
 
-fn sort_and_dedup(values: &mut Vec<u32>) {
-    values.sort_unstable();
-    values.dedup();
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{CoverageStore, FileCoverage};
+    use super::CoverageStore;
     use crate::coverage::CoverageSink;
 
     #[test]
@@ -213,8 +202,8 @@ mod tests {
             .file_coverage("src/foo.rs")
             .expect("lookup")
             .expect("exact coverage");
-        assert_eq!(exact.measured_lines, vec![10, 12]);
-        assert_eq!(exact.covered_lines, vec![10]);
+        assert_eq!(exact.measured_lines(), vec![10, 12]);
+        assert_eq!(exact.covered_lines(), vec![10]);
     }
 
     #[test]
@@ -300,15 +289,32 @@ mod tests {
     }
 
     #[test]
-    fn normalize_sorts_and_dedups_lines() {
-        let mut coverage = FileCoverage::default();
-        coverage.record_line(4, 1);
-        coverage.record_line(2, 1);
-        coverage.record_line(4, 1);
-        coverage.record_line(3, 0);
+    fn repeated_lines_are_stored_once() {
+        let mut store = CoverageStore::default();
+        for (line, hits) in [(4, 0), (2, 1), (4, 1), (3, 0), (4, 0)] {
+            store.on_line("src/foo.rs", line, hits);
+        }
 
-        let normalized = coverage.normalized();
-        assert_eq!(normalized.measured_lines, vec![2, 3, 4]);
-        assert_eq!(normalized.covered_lines, vec![2, 4]);
+        let coverage = &store.files["src/foo.rs"];
+        assert_eq!(coverage.blocks.len(), 1);
+        assert_eq!(coverage.measured_lines(), vec![2, 3, 4]);
+        assert_eq!(coverage.covered_lines(), vec![2, 4]);
+    }
+
+    #[test]
+    fn keeps_lines_apart_across_block_boundaries() {
+        let mut store = CoverageStore::default();
+        let lines = [u32::MAX, 128, 0, 64, 63, 127];
+        for line in lines {
+            store.on_line("src/foo.rs", line, u32::from(line % 2 == 1));
+        }
+
+        let coverage = &store.files["src/foo.rs"];
+        assert_eq!(coverage.measured_lines(), [0, 63, 64, 127, 128, u32::MAX]);
+        assert_eq!(coverage.covered_lines(), [63, 127, u32::MAX]);
+        for line in [1, 62, 65, 191, u32::MAX - 1] {
+            assert!(!coverage.is_measured(line), "{line}");
+            assert!(!coverage.is_covered(line), "{line}");
+        }
     }
 }

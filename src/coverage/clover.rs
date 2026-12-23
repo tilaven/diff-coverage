@@ -275,8 +275,8 @@ mod tests {
             .file_coverage("a.java")
             .expect("lookup")
             .expect("file coverage");
-        assert_eq!(coverage.measured_lines, vec![1, 2, 3, 4, 5]);
-        assert_eq!(coverage.covered_lines, vec![1, 2, 4]);
+        assert_eq!(coverage.measured_lines(), vec![1, 2, 3, 4, 5]);
+        assert_eq!(coverage.covered_lines(), vec![1, 2, 4]);
     }
 
     #[test]
