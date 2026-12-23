@@ -20,7 +20,7 @@ impl fmt::Display for DiffParseError {
             }
             DiffParseError::NotADiff => write!(
                 f,
-                "not a unified diff: no file header or hunk found (colored output is not supported, use `git diff --no-color`)"
+                "not a unified diff: no file header or hunk found (colored and UTF-16 output are not supported, use `git diff --no-color --output=<file>`)"
             ),
         }
     }
@@ -43,7 +43,7 @@ impl From<io::Error> for DiffParseError {
 
 pub type DiffParseResult<T> = Result<T, DiffParseError>;
 
-pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedFile>> {
+pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<ChangedFile>> {
     let mut files: HashMap<String, Vec<u32>> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut current_path: Option<String> = None;
@@ -53,9 +53,18 @@ pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedF
     let mut new_left: u32 = 0;
     let mut blank = true;
     let mut is_diff = false;
+    let mut bytes = Vec::new();
 
-    for line_result in reader.lines() {
-        let line = line_result?;
+    loop {
+        bytes.clear();
+        if reader.read_until(b'\n', &mut bytes)? == 0 {
+            break;
+        }
+        let end = bytes
+            .strip_suffix(b"\n")
+            .map_or(&bytes[..], |line| line.strip_suffix(b"\r").unwrap_or(line));
+        // A diff quotes source files byte for byte, in whatever encoding they use.
+        let line = String::from_utf8_lossy(end);
         // Some Windows tools put a byte order mark in front of the output.
         let text = line.strip_prefix('\u{feff}').unwrap_or(&line);
         blank = blank && text.trim().is_empty();
@@ -112,7 +121,7 @@ pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedF
             };
 
             let (_old_start, old_count, new_start, new_count) = parse_hunk_header(&line)
-                .ok_or_else(|| DiffParseError::InvalidHunkHeader(line.clone()))?;
+                .ok_or_else(|| DiffParseError::InvalidHunkHeader(line.to_string()))?;
 
             new_line = new_start;
             old_left = old_count;
@@ -479,6 +488,29 @@ diff --git a/a.c b/a.c
     #[test]
     fn dev_null_with_timestamp_is_a_deletion() {
         assert!(paths_for("+++ /dev/null\t1970-01-01 00:00:00 +0000").is_empty());
+    }
+
+    #[test]
+    fn decodes_non_utf8_lines_lossily() {
+        // Latin-1 content in context, removed and added lines, CRLF endings and
+        // no newline at the end.
+        let diff = b"--- a/a.py\r\n+++ b/a.py\r\n@@ -1,2 +1,3 @@ d\xe9f\r\n \xe9\r\n-\xe8\r\n+\xea\r\n+\xeb";
+        let results = parse_unified_diff(Cursor::new(diff)).expect("parse diff");
+        assert_eq!(results[0].path, "a.py");
+        assert_eq!(results[0].changed_lines, vec![2, 3]);
+    }
+
+    #[test]
+    fn rejects_utf16_input() {
+        let diff: Vec<u8> = "\u{feff}diff --git a/a b/a\n+++ b/a\n@@ -0,0 +1 @@\n+a\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let result = parse_unified_diff(Cursor::new(diff));
+        assert!(
+            matches!(result, Err(DiffParseError::NotADiff)),
+            "{result:?}"
+        );
     }
 
     #[test]
