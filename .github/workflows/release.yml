@@ -107,6 +107,7 @@ jobs:
           gh workflow run docker.yml -R "$GITHUB_REPOSITORY" --ref "$TAG" -f tag="$TAG"
 
   publish:
+    needs: [test, build]
     runs-on: ubuntu-latest
 
     environment: release
