@@ -2,7 +2,7 @@ pub mod clover;
 pub mod cobertura;
 pub mod store;
 
-use std::io::{BufReader, Read};
+use std::io::{BufRead, BufReader, Read};
 
 use std::collections::BTreeSet;
 
@@ -34,7 +34,11 @@ pub(crate) enum Format {
 /// Identifies the report format from the XML structure: a `<coverage>` root and
 /// the first of its children that only one of the formats has.
 pub(crate) fn detect_format<R: Read>(reader: R) -> std::io::Result<Option<Format>> {
-    let mut xml = Reader::from_reader(BufReader::new(reader));
+    let mut reader = BufReader::new(reader);
+    if !starts_like_xml(&mut reader)? {
+        return Ok(None);
+    }
+    let mut xml = Reader::from_reader(reader);
     let mut buf = Vec::new();
     let mut depth = 0usize;
 
@@ -72,6 +76,18 @@ pub(crate) fn detect_format<R: Read>(reader: R) -> std::io::Result<Option<Format
             depth += 1;
         }
     }
+}
+
+/// Skips a BOM and whitespace and checks for `<`. Without this a large file that is
+/// not XML would be read into memory as a single text node before being rejected.
+fn starts_like_xml<R: BufRead>(reader: &mut R) -> std::io::Result<bool> {
+    while let Some(&byte) = reader.fill_buf()?.first() {
+        if !byte.is_ascii_whitespace() && !b"\xef\xbb\xbf".contains(&byte) {
+            return Ok(byte == b'<');
+        }
+        reader.consume(1);
+    }
+    Ok(false)
 }
 
 /// Parses a hit count, saturating values that overflow `u32` instead of rejecting them.
@@ -172,11 +188,37 @@ pub fn analyze_changed_coverage(
 
 #[cfg(test)]
 mod tests {
-    use super::analyze_changed_coverage;
+    use super::{analyze_changed_coverage, detect_format, Format};
     use crate::coverage::store::CoverageStore;
     use crate::coverage::CoverageSink;
     use crate::diff::types::ChangedFile;
     use regex::Regex;
+    use std::io::Read;
+
+    #[test]
+    fn rejects_content_that_is_not_xml_without_reading_it_all() {
+        // Longer than any read buffer, and without a single "<".
+        for start in [
+            "TN:\nSF:src/foo.rs\n",
+            "  {\"files\": [",
+            "\u{feff}\n\nmode: set\n",
+        ] {
+            let mut input = start.as_bytes().chain(std::io::repeat(b'a').take(1 << 20));
+
+            assert!(detect_format(&mut input).expect("detect").is_none());
+            assert!(input.get_ref().1.limit() > 0, "{start:?}");
+        }
+    }
+
+    #[test]
+    fn detects_report_after_bom_and_whitespace() {
+        let padding = " \t\r\n".repeat(5000);
+        for prefix in ["", "\u{feff}", "\n", "\u{feff}\r\n  ", padding.as_str()] {
+            let xml = format!("{prefix}<?xml version=\"1.0\"?><coverage><packages/></coverage>");
+            let format = detect_format(xml.as_bytes()).expect("detect");
+            assert!(format == Some(Format::Cobertura), "{prefix:?}");
+        }
+    }
 
     #[test]
     fn counts_unique_changed_lines_and_tracks_uncovered() {
