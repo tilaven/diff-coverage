@@ -2,6 +2,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
+use owo_colors::OwoColorize;
+
 use super::CoverageSink;
 
 #[derive(Default)]
@@ -54,7 +56,7 @@ impl CoverageStore {
 
         let mut matches = Vec::new();
         for key in self.files.keys() {
-            if key.ends_with(path) || path.ends_with(key) {
+            if is_segment_suffix(key, path) || is_segment_suffix(path, key) {
                 matches.push(key);
             }
         }
@@ -63,6 +65,13 @@ impl CoverageStore {
             0 => Ok(None),
             1 => Ok(self.coverage_for(matches[0]).map(Some).unwrap_or(None)),
             _ => {
+                matches.sort_unstable();
+                let names: Vec<&str> = matches.iter().map(|key| key.as_str()).collect();
+                eprintln!(
+                    "{} '{path}' matches several coverage entries, merging: {}",
+                    "Warning:".yellow().bold(),
+                    names.join(", ")
+                );
                 let mut merged = FileCoverage::default();
                 for key in matches {
                     if let Some(coverage) = self.coverage_for(key) {
@@ -142,6 +151,17 @@ impl FileCoverage {
     }
 }
 
+/// True when `suffix` is made of the last whole path segments of `full`.
+fn is_segment_suffix(full: &str, suffix: &str) -> bool {
+    let full = full.trim_start_matches("./");
+    // A leading "/" is ignored: a subfolder mounted at the filesystem root reports "/src/..".
+    let suffix = suffix.trim_start_matches("./").trim_start_matches('/');
+    !suffix.is_empty()
+        && full
+            .strip_suffix(suffix)
+            .is_some_and(|head| head.is_empty() || head.ends_with('/'))
+}
+
 fn sort_and_dedup(values: &mut Vec<u32>) {
     values.sort_unstable();
     values.dedup();
@@ -185,6 +205,66 @@ mod tests {
             .expect("exact coverage");
         assert_eq!(exact.measured_lines, vec![10, 12]);
         assert_eq!(exact.covered_lines, vec![10]);
+    }
+
+    #[test]
+    fn suffix_match_requires_whole_path_segments() {
+        let mut store = CoverageStore::default();
+        store.on_line("foobar.py", 1, 1);
+        store.on_line("src/baz.py", 1, 1);
+
+        for path in ["bar.py", "lib/foobar.py_", "src/foobaz.py", "rc/baz.py"] {
+            assert!(
+                store.file_coverage(path).expect("lookup").is_none(),
+                "{path}"
+            );
+        }
+        for path in ["ci/foobar.py", "baz.py", "app/src/baz.py"] {
+            assert!(
+                store.file_coverage(path).expect("lookup").is_some(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn root_mounted_absolute_entry_matches_deeper_path() {
+        let mut store = CoverageStore::default();
+        store.on_line("/src/foo.rs", 3, 1);
+
+        let coverage = store
+            .file_coverage("backend/src/foo.rs")
+            .expect("lookup")
+            .expect("coverage");
+        assert!(coverage.is_covered(3));
+    }
+
+    #[test]
+    fn ignores_dot_slash_prefix_when_matching() {
+        let mut store = CoverageStore::default();
+        store.on_line("./src/foo.rs", 1, 1);
+        store.on_line("./bar.rs", 1, 1);
+
+        for path in ["src/foo.rs", "foo.rs", "app/src/foo.rs", "app/bar.rs"] {
+            assert!(
+                store.file_coverage(path).expect("lookup").is_some(),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_coverage_path_matches_nothing() {
+        let mut store = CoverageStore::default();
+        store.on_line("", 1, 1);
+        store.on_line("./", 1, 1);
+
+        for path in ["src/foo.rs", "src/"] {
+            assert!(
+                store.file_coverage(path).expect("lookup").is_none(),
+                "{path}"
+            );
+        }
     }
 
     #[test]

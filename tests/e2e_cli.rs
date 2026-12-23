@@ -88,3 +88,38 @@ fn e2e_cli_reports_changed_line_totals_for_same_name() {
 
     let _ = std::fs::remove_file(&report_path);
 }
+
+#[test]
+fn e2e_cli_warns_when_merging_several_coverage_entries() {
+    let coverage_path = unique_report_path().with_extension("xml");
+    std::fs::write(
+        &coverage_path,
+        r#"<coverage><packages><package><classes>
+<class filename="src/foo.py"><lines><line number="1" hits="1"/></lines></class>
+<class filename="lib/foo.py"><lines><line number="1" hits="0"/></lines></class>
+</classes></package></packages></coverage>"#,
+    )
+    .expect("write coverage");
+    let diff_path = coverage_path.with_extension("diff");
+    std::fs::write(&diff_path, "+++ b/foo.py\n@@ -0,0 +1 @@\n+x = 1\n").expect("write diff");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_diff-coverage"))
+        .arg("--diff-file")
+        .arg(&diff_path)
+        .arg(&coverage_path)
+        .output()
+        .expect("run diff-coverage");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert_eq!(
+        stderr
+            .matches("'foo.py' matches several coverage entries, merging: lib/foo.py, src/foo.py")
+            .count(),
+        1,
+        "stderr: {stderr}"
+    );
+
+    let _ = std::fs::remove_file(&coverage_path);
+    let _ = std::fs::remove_file(&diff_path);
+}
