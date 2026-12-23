@@ -103,13 +103,23 @@ impl CoverageStore {
 impl CoverageSink for CoverageStore {
     fn on_file(&mut self, file_path: &str) {
         self.normalized_ready = false;
-        self.files.entry(file_path.to_string()).or_default();
+        if !self.files.contains_key(file_path) {
+            self.files
+                .insert(file_path.to_string(), FileCoverage::default());
+        }
     }
 
     fn on_line(&mut self, file_path: &str, line: u32, hits: u32) {
         self.normalized_ready = false;
-        let entry = self.files.entry(file_path.to_string()).or_default();
-        entry.record_line(line, hits);
+        // Not `entry`, which needs an owned key even when the file is already there.
+        match self.files.get_mut(file_path) {
+            Some(coverage) => coverage.record_line(line, hits),
+            None => self
+                .files
+                .entry(file_path.to_string())
+                .or_default()
+                .record_line(line, hits),
+        }
     }
 }
 
@@ -265,6 +275,28 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn repeated_records_share_one_entry() {
+        let mut store = CoverageStore::default();
+        store.on_file("src/foo.rs");
+        store.on_line("src/foo.rs", 1, 1);
+        store.on_file("src/foo.rs");
+        store.on_line("src/foo.rs", 2, 0);
+        store.on_file("src/empty.rs");
+
+        assert_eq!(store.files.len(), 2);
+        let coverage = store
+            .file_coverage("src/foo.rs")
+            .expect("lookup")
+            .expect("coverage");
+        assert!(coverage.is_covered(1));
+        assert!(coverage.is_measured(2));
+        assert!(store
+            .file_coverage("src/empty.rs")
+            .expect("lookup")
+            .is_some());
     }
 
     #[test]
