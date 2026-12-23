@@ -35,8 +35,7 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
                 ))
             })?;
 
-            let coverage = load_coverage_files(&coverage_files)
-                .map_err(|err| AppError::usage(format!("Failed to parse coverage files: {err}")))?;
+            let coverage = load_coverage_files(&coverage_files).map_err(AppError::usage)?;
 
             let treat_missing_as_uncovered =
                 matches!(missing_coverage, cli::MissingCoverageMode::Uncovered);

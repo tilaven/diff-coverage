@@ -48,13 +48,17 @@ fn try_parse_coverage<P: CoverageParser>(
 ) -> Result<bool, String> {
     let mut file = std::fs::File::open(path)
         .map_err(|err| format!("Failed to read coverage file {}: {err}", path.display()))?;
-    let can_parse = parser.can_parse(&mut file).map_err(|err| err.to_string())?;
+    let can_parse = parser
+        .can_parse(&mut file)
+        .map_err(|err| format!("Failed to read coverage file {}: {err}", path.display()))?;
     if !can_parse {
         return Ok(false);
     }
     file.seek(SeekFrom::Start(0))
         .map_err(|err| format!("Failed to seek coverage file {}: {err}", path.display()))?;
-    parser.parse(file, store).map_err(|err| err.to_string())?;
+    parser
+        .parse(file, store)
+        .map_err(|err| format!("Invalid coverage file {}: {err}", path.display()))?;
     Ok(true)
 }
 
@@ -67,6 +71,14 @@ pub(crate) fn collect_coverage_files(coverage_paths: Vec<PathBuf>) -> Result<Vec
             files.push(path);
         } else if metadata.is_dir() {
             let mut dir_files = list_files_recursive(&path)?;
+            let found = dir_files.len();
+            dir_files.retain(|file| !is_ignored(file));
+            if dir_files.is_empty() && found > 0 {
+                return Err(format!(
+                    "No supported coverage report found in directory {}",
+                    path.display()
+                ));
+            }
             files.append(&mut dir_files);
         } else {
             return Err(format!(
@@ -76,6 +88,22 @@ pub(crate) fn collect_coverage_files(coverage_paths: Vec<PathBuf>) -> Result<Vec
         }
     }
     Ok(files)
+}
+
+/// Whether a file found in a coverage directory is one that tools and operating
+/// systems leave behind: a hidden file without a report extension, `Thumbs.db`
+/// or `desktop.ini`. Every other file has to be a report.
+fn is_ignored(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if name.eq_ignore_ascii_case("Thumbs.db") || name.eq_ignore_ascii_case("desktop.ini") {
+        return true;
+    }
+    let has_report_extension = path.extension().is_some_and(|extension| {
+        ["xml", "clover", "cobertura"]
+            .iter()
+            .any(|report| extension.eq_ignore_ascii_case(report))
+    });
+    name.starts_with('.') && !has_report_extension
 }
 
 fn list_files_recursive(path: &Path) -> Result<Vec<PathBuf>, String> {
