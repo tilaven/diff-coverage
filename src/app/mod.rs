@@ -50,7 +50,7 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
 
             if let Some(threshold) = fail_under {
                 let percent = report.coverage_percent();
-                if percent < threshold {
+                if percent + 1e-9 < threshold {
                     return Err(AppError::fail_under(percent, threshold));
                 }
             }

@@ -165,3 +165,27 @@ fn skip_coverage_path_rejects_an_empty_argument() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn fail_under_accepts_coverage_equal_to_the_threshold() {
+    // 57 / 100 * 100 is 56.99999999999999.
+    let output = run("a.py", 57, 100, &["--fail-under", "57"]);
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn fail_under_rejects_coverage_just_below_the_threshold() {
+    let output = run("a.py", 56999, 100_000, &["--fail-under", "57"]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("Coverage 56.99% is below --fail-under 57.00%"),
+        "stderr: {stderr}"
+    );
+}
