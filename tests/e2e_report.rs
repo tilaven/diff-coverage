@@ -126,3 +126,11 @@ fn gitlab_report_names_the_check() {
     assert_eq!(report[0]["check_name"], "uncovered-changed-line");
     assert_eq!(report[1]["check_name"], "uncovered-changed-line");
 }
+
+#[test]
+fn gitlab_fingerprints_are_stable() {
+    let report = gitlab_report("a.py", 1);
+
+    // FNV-1a 64 of "a.py\x001".
+    assert_eq!(report[0]["fingerprint"], "68d55646390383a6");
+}

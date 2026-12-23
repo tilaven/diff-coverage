@@ -1,5 +1,3 @@
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::io::Write;
 
 use serde::Serialize;
@@ -63,11 +61,20 @@ impl ReportGenerator for GitlabReportGenerator {
     }
 }
 
+/// FNV-1a 64 of the path, a NUL and the line. Written out here because GitLab
+/// compares fingerprints between runs, so they must not change with the toolchain.
 fn fingerprint_for(path: &str, line: u32) -> String {
-    let mut hasher = DefaultHasher::new();
-    path.hash(&mut hasher);
-    line.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+
+    let hash = path
+        .bytes()
+        .chain([0])
+        .chain(line.to_string().bytes())
+        .fold(OFFSET_BASIS, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(PRIME)
+        });
+    format!("{hash:016x}")
 }
 
 #[cfg(test)]
@@ -118,8 +125,8 @@ mod tests {
             .get("fingerprint")
             .and_then(Value::as_str)
             .expect("fingerprint");
-        assert_eq!(fingerprint.len(), 16);
-        assert!(fingerprint.chars().all(|ch| ch.is_ascii_hexdigit()));
+        // FNV-1a 64 of "src/foo.rs\x003".
+        assert_eq!(fingerprint, "5e5d1ede681b6b0e");
 
         let location = first
             .get("location")
