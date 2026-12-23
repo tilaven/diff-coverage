@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use crate::diff::types::ChangedFile;
 use crate::report::{CoverageReport, SkippedFile, UncoveredFile};
 use crate::util::path::normalize_path;
+use owo_colors::OwoColorize;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use regex::Regex;
@@ -93,6 +94,8 @@ pub fn analyze_changed_coverage(
     let mut skipped_files = Vec::new();
     let mut total_changed = 0usize;
     let mut total_covered = 0usize;
+    let mut any_matched = false;
+    let mut unmatched_example = None;
 
     for changed_file in changed_files {
         let normalized_path = normalize_path(&changed_file.path);
@@ -112,6 +115,11 @@ pub fn analyze_changed_coverage(
         }
 
         let file_coverage = coverage.file_coverage(&normalized_path)?;
+        if file_coverage.is_some() {
+            any_matched = true;
+        } else {
+            unmatched_example.get_or_insert_with(|| normalized_path.clone());
+        }
         let mut uncovered_lines = Vec::new();
         let mut covered_count = 0usize;
         let mut changed_count = 0usize;
@@ -145,6 +153,13 @@ pub fn analyze_changed_coverage(
                 changed_lines: changed_count,
             });
         }
+    }
+
+    if let Some(path) = unmatched_example.filter(|_| !any_matched) {
+        eprintln!(
+            "{} no changed file has an entry in the coverage reports (e.g. '{path}'), check that diff and report paths match",
+            "Warning:".yellow().bold()
+        );
     }
 
     Ok(CoverageReport {

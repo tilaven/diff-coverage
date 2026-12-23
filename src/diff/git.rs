@@ -8,6 +8,7 @@ use super::types::ChangedFile;
 pub enum DiffParseError {
     Io(io::Error),
     InvalidHunkHeader(String),
+    NotADiff,
 }
 
 impl fmt::Display for DiffParseError {
@@ -17,6 +18,10 @@ impl fmt::Display for DiffParseError {
             DiffParseError::InvalidHunkHeader(line) => {
                 write!(f, "invalid hunk header: {line}")
             }
+            DiffParseError::NotADiff => write!(
+                f,
+                "not a unified diff: no file header or hunk found (colored output is not supported, use `git diff --no-color`)"
+            ),
         }
     }
 }
@@ -25,7 +30,7 @@ impl std::error::Error for DiffParseError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             DiffParseError::Io(err) => Some(err),
-            DiffParseError::InvalidHunkHeader(_) => None,
+            DiffParseError::InvalidHunkHeader(_) | DiffParseError::NotADiff => None,
         }
     }
 }
@@ -46,9 +51,15 @@ pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedF
     // Lines of the current hunk still to be read, as announced by its header.
     let mut old_left: u32 = 0;
     let mut new_left: u32 = 0;
+    let mut blank = true;
+    let mut is_diff = false;
 
     for line_result in reader.lines() {
         let line = line_result?;
+        // Some Windows tools put a byte order mark in front of the output.
+        let text = line.strip_prefix('\u{feff}').unwrap_or(&line);
+        blank = blank && text.trim().is_empty();
+        is_diff = is_diff || is_diff_line(text);
 
         if old_left > 0 || new_left > 0 {
             match line.bytes().next() {
@@ -113,6 +124,10 @@ pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedF
         }
     }
 
+    if !blank && !is_diff {
+        return Err(DiffParseError::NotADiff);
+    }
+
     let mut changed_files = Vec::with_capacity(order.len());
     for path in order {
         if let Some(lines) = files.remove(&path) {
@@ -124,6 +139,32 @@ pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedF
     }
 
     Ok(changed_files)
+}
+
+/// True for a line that only diff output is expected to contain. `--- ` is left
+/// out: it never comes without `+++ `, and test logs use it (`--- FAIL:`).
+fn is_diff_line(line: &str) -> bool {
+    let between = |start, end| line.starts_with(start) && line.ends_with(end);
+
+    [
+        "diff --git ",
+        "diff --cc ",
+        "diff --combined ",
+        "+++ ",
+        "@@",
+        // Lines that can be all there is: svn, `git diff` during a conflict, GNU `diff -r`.
+        "Index: ",
+        "* Unmerged path ",
+        "Only in ",
+    ]
+    .iter()
+    .any(|prefix| line.starts_with(prefix))
+        // The same for binary files (git and GNU diff, hg) and `git diff --submodule`.
+        || between("Binary files ", " differ")
+        || between("Binary file ", " has changed")
+        || between("Submodule ", " contains modified content")
+        || between("Submodule ", " contains untracked content")
+        || (line.starts_with("Submodule ") && line.contains(".."))
 }
 
 /// File name from the rest of a `+++ ` line. git C-quotes unusual names; an
@@ -201,7 +242,7 @@ fn parse_range(part: &str, prefix: char) -> Option<(u32, u32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_unified_diff;
+    use super::{parse_unified_diff, DiffParseError};
     use std::io::Cursor;
 
     #[test]
@@ -438,5 +479,54 @@ diff --git a/a.c b/a.c
     #[test]
     fn dev_null_with_timestamp_is_a_deletion() {
         assert!(paths_for("+++ /dev/null\t1970-01-01 00:00:00 +0000").is_empty());
+    }
+
+    #[test]
+    fn rejects_input_without_diff_structure() {
+        for input in [
+            "<!DOCTYPE html>\n<html><body>502 Bad Gateway</body></html>\n",
+            "--- FAIL: TestFoo (0.00s)\nFAIL\n",
+            "\u{1b}[1mdiff --git a/a.c b/a.c\u{1b}[m\n\u{1b}[1m+++ b/a.c\u{1b}[m\n\u{1b}[36m@@ -0,0 +1 @@\u{1b}[m\n\u{1b}[32m+\u{1b}[m\u{1b}[32ma\u{1b}[m\n",
+            " src/a.c | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n",
+            "Submodule 'lib' (https://example.com/lib.git) registered for path 'lib'\n",
+        ] {
+            let result = parse_unified_diff(Cursor::new(input));
+            assert!(
+                matches!(result, Err(DiffParseError::NotADiff)),
+                "{input:?}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_diffs_without_added_lines() {
+        for input in [
+            "",
+            "\n  \n",
+            "diff --git a/a.c b/b.c\nsimilarity index 100%\nrename from a.c\nrename to b.c\n",
+            "diff --git a/a.sh b/a.sh\nold mode 100644\nnew mode 100755\n",
+            "diff --git a/a.png b/a.png\nindex 1111111..2222222 100644\nBinary files a/a.png and b/a.png differ\n",
+            "diff --git a/a.c b/a.c\ndeleted file mode 100644\n--- a/a.c\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n",
+            "diff --cc a.png\nindex 1111111,2222222..3333333\nBinary files differ\n",
+            "diff --combined a.png\nindex 1111111,2222222..3333333\n",
+            "Binary files old/a.png and new/a.png differ\n",
+            "Only in old: a.c\n",
+            "Submodule lib 1111111..2222222:\n  > bump\n",
+            "Submodule lib contains modified content\n",
+            "Submodule lib contains untracked content\n",
+            "Binary file a.png has changed\n",
+            "Index: a.png\n===\nCannot display: file marked as a binary type.\n",
+            "* Unmerged path a.c\n",
+            "\u{feff}",
+            "\u{feff}\n",
+            "\u{feff}diff --git a/a.c b/b.c\nsimilarity index 100%\nrename from a.c\nrename to b.c\n",
+        ] {
+            let files = parse_unified_diff(Cursor::new(input))
+                .unwrap_or_else(|err| panic!("{input:?}: {err}"));
+            assert!(
+                files.iter().all(|file| file.changed_lines.is_empty()),
+                "{input:?}"
+            );
+        }
     }
 }
