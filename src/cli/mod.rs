@@ -192,6 +192,13 @@ pub struct CliOptions {
     #[arg(long, value_name = "PERCENT")]
     pub fail_under: Option<f64>,
     #[arg(
+        long,
+        value_name = "LINES",
+        default_value_t = 0,
+        help = "Ignore --fail-under if fewer changed lines than this are measured"
+    )]
+    pub minimum_change: usize,
+    #[arg(
         long = "missing-coverage",
         value_name = "MODE",
         default_value = "ignore",
@@ -649,6 +656,18 @@ mod tests {
         assert_eq!(skip_patterns(r"a\\,b"), [r"a\\", "b"]);
         assert_eq!(skip_patterns("a},b]"), ["a}", "b]"]);
         assert_eq!(skip_patterns("ą{1,2},ż"), ["ą{1,2}", "ż"]);
+    }
+
+    #[test]
+    fn parses_minimum_change() {
+        let parse = |args: &[&str]| super::parse_args(args.iter().map(OsString::from));
+        assert_eq!(parse(&["bin", "cov.xml"]).expect("parse").minimum_change, 0);
+        let options = parse(&["bin", "cov.xml", "--minimum-change", "10"]).expect("parse");
+        assert_eq!(options.minimum_change, 10);
+        for value in ["-1", "1.5", "many", ""] {
+            let option = format!("--minimum-change={value}");
+            assert!(parse(&["bin", "cov.xml", &option]).is_err(), "{value}");
+        }
     }
 
     #[test]

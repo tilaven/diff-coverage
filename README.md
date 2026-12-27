@@ -61,6 +61,7 @@ Coverage reports can be in the Cobertura, Clover, JaCoCo or LCOV format. The for
 - <a id="ignore-unstaged"></a>`--ignore-unstaged`: do not count unstaged changes
 - <a id="include-untracked"></a>`--include-untracked`: count all lines of files that git does not track yet
 - <a id="fail-under"></a>`--fail-under <PERCENT>`: minimum acceptable diff coverage
+- <a id="minimum-change"></a>`--minimum-change <LINES>`: ignore `--fail-under` when fewer changed lines than this have coverage information, so that one uncovered line does not fail a tiny change (default: 0, never ignore)
 - <a id="src-roots"></a>`--src-roots <DIRECTORY>`: source directories of the files in JaCoCo XML reports, relative to the current directory (repeatable or comma-separated). JaCoCo names only the package of a file, so without this option a file matches in any source directory
 - <a id="missing-coverage"></a>`--missing-coverage <MODE>`: how to handle files missing from coverage (uncovered or ignore, default: ignore)
 - <a id="skip-coverage-path"></a>`--skip-coverage-path <REGEX>`: regex of file paths to skip from uncovered line calculations (repeatable or comma-separated)
