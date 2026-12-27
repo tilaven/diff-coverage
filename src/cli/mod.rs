@@ -10,6 +10,7 @@ use regex::Regex;
 pub enum OutputFormat {
     Cli,
     Summary,
+    Github,
     Gitlab,
     Json,
 }
@@ -25,7 +26,10 @@ impl OutputFormat {
     }
 
     pub fn requires_path(self) -> bool {
-        !matches!(self, OutputFormat::Cli | OutputFormat::Summary)
+        match self {
+            OutputFormat::Cli | OutputFormat::Summary | OutputFormat::Github => false,
+            OutputFormat::Gitlab | OutputFormat::Json => true,
+        }
     }
 
     fn parse(raw: &str) -> Option<Self> {
@@ -60,6 +64,15 @@ impl OutputFormat {
             .map(|format| format.label())
             .collect()
     }
+}
+
+/// How GitHub shows the annotations of `--output github`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "kebab_case")]
+pub enum AnnotationLevel {
+    Notice,
+    Warning,
+    Error,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ValueEnum)]
@@ -122,6 +135,13 @@ pub struct CliOptions {
         value_parser = parse_output_target
     )]
     pub outputs: Vec<OutputTarget>,
+    #[arg(
+        long,
+        value_name = "LEVEL",
+        default_value = "warning",
+        help = "How GitHub shows the annotations of --output github"
+    )]
+    pub annotation_level: AnnotationLevel,
 }
 
 /// The regexes given to one `--skip-coverage-path` occurrence.
@@ -381,6 +401,19 @@ mod tests {
             options.outputs[0].path.as_ref().unwrap().to_string_lossy(),
             "report.json"
         );
+    }
+
+    #[test]
+    fn parses_github_output_and_annotation_level() {
+        let parse = |args: &[&str]| parse_args(["bin"].iter().chain(args).map(OsString::from));
+
+        let options = parse(&["--output", "github"]).expect("parse");
+        assert_eq!(options.outputs[0].format, OutputFormat::Github);
+        assert_eq!(options.annotation_level, super::AnnotationLevel::Warning);
+        let options = parse(&["--annotation-level", "error"]).expect("parse");
+        assert_eq!(options.annotation_level, super::AnnotationLevel::Error);
+        assert!(parse(&["--output", "github=error"]).is_err());
+        assert!(parse(&["--annotation-level", "debug"]).is_err());
     }
 
     #[test]

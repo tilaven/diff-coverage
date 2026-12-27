@@ -38,26 +38,22 @@ pub(crate) fn build_output_plan(
                 target.format.label()
             )));
         }
-        match target.format {
-            cli::OutputFormat::Cli | cli::OutputFormat::Summary => {
-                if target.path.is_some() {
-                    return Err(AppError::usage(format!(
-                        "--output {} does not accept a path",
-                        target.format.label()
-                    )));
-                }
+        match (target.format.requires_path(), target.path) {
+            (false, None) => {}
+            (false, Some(_)) => {
+                return Err(AppError::usage(format!(
+                    "--output {} does not accept a path",
+                    target.format.label()
+                )));
             }
-            _ => {
-                let path = match target.path {
-                    Some(path) => path,
-                    None => {
-                        return Err(AppError::usage(format!(
-                            "--output {} requires a path",
-                            target.format.label()
-                        )));
-                    }
-                };
+            (true, Some(path)) => {
                 output_paths.insert(target.format, path);
+            }
+            (true, None) => {
+                return Err(AppError::usage(format!(
+                    "--output {} requires a path",
+                    target.format.label()
+                )));
             }
         }
         output_order.push(target.format);

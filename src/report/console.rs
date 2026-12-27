@@ -2,7 +2,7 @@ use std::io::{BufWriter, Write};
 
 use owo_colors::OwoColorize;
 
-use super::{format_percent, CoverageReport, ReportGenerator};
+use super::{format_line_range, format_percent, line_ranges, CoverageReport, ReportGenerator};
 
 pub fn render_to<W: Write + ?Sized>(
     report: &CoverageReport,
@@ -92,34 +92,11 @@ pub(crate) fn colorize_percent(text: &str, percent: f64) -> String {
 }
 
 fn format_line_ranges(lines: &[u32]) -> String {
-    if lines.is_empty() {
-        return String::new();
-    }
-
-    let mut ranges = Vec::new();
-    let mut start = lines[0];
-    let mut end = lines[0];
-
-    for &line in lines.iter().skip(1) {
-        if line == end + 1 {
-            end = line;
-        } else {
-            push_range(&mut ranges, start, end);
-            start = line;
-            end = line;
-        }
-    }
-
-    push_range(&mut ranges, start, end);
+    let ranges: Vec<String> = line_ranges(lines)
+        .into_iter()
+        .map(format_line_range)
+        .collect();
     ranges.join(", ")
-}
-
-fn push_range(ranges: &mut Vec<String>, start: u32, end: u32) {
-    if start == end {
-        ranges.push(start.to_string());
-    } else {
-        ranges.push(format!("{start}-{end}"));
-    }
 }
 
 #[cfg(test)]
@@ -129,6 +106,8 @@ mod tests {
 
     #[test]
     fn formats_line_ranges() {
+        assert_eq!(format_line_ranges(&[]), "");
+        assert_eq!(format_line_ranges(&[u32::MAX]), "4294967295");
         assert_eq!(format_line_ranges(&[1, 3, 5]), "1, 3, 5");
         assert_eq!(format_line_ranges(&[1, 2, 5]), "1-2, 5");
         assert_eq!(format_line_ranges(&[1, 2, 3, 5]), "1-3, 5");
