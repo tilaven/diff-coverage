@@ -10,7 +10,11 @@ use super::{
 };
 use crate::util::path::{current_dir, normalize_path};
 
-pub struct CloverParser;
+#[derive(Default)]
+pub struct CloverParser {
+    /// Whether a line that ran counts as uncovered when some of its branches did not.
+    pub branch_coverage: bool,
+}
 
 impl CoverageParser for CloverParser {
     fn can_parse<R: Read>(&self, reader: R) -> Result<bool> {
@@ -56,7 +60,9 @@ impl CoverageParser for CloverParser {
                     }
                     b"line" => {
                         if let Some(file) = current_file.filter(|_| !line_is_read) {
-                            if let Some((number, hits)) = read_line_attributes(&event)? {
+                            if let Some((number, hits)) =
+                                read_line_attributes(&event, self.branch_coverage)?
+                            {
                                 sink.on_line(file, number, hits);
                             }
                         }
@@ -74,7 +80,9 @@ impl CoverageParser for CloverParser {
                     }
                     b"line" => {
                         if let Some(file) = current_file {
-                            if let Some((number, hits)) = read_line_attributes(&event)? {
+                            if let Some((number, hits)) =
+                                read_line_attributes(&event, self.branch_coverage)?
+                            {
                                 sink.on_line(file, number, hits);
                             }
                         }
@@ -103,11 +111,13 @@ impl CoverageParser for CloverParser {
             }
             buf.clear();
             line_is_read = match current_file {
-                Some(file) if after_tag => {
-                    read_plain_lines(&mut xml, read_plain_attributes, |number, hits| {
+                Some(file) if after_tag => read_plain_lines(
+                    &mut xml,
+                    |attributes| read_plain_attributes(attributes, self.branch_coverage),
+                    |number, hits| {
                         sink.on_line(file, number, hits);
-                    })
-                }
+                    },
+                ),
                 _ => false,
             };
         }
@@ -137,18 +147,18 @@ fn read_attribute_any(
 
 /// Fast path of `read_line_attributes`, `None` if the line needs the full one. Also returns
 /// the bytes after the attributes.
-fn read_plain_attributes(attributes: &[u8]) -> Option<(Line, &[u8])> {
+fn read_plain_attributes(attributes: &[u8], branch_coverage: bool) -> Option<(Line, &[u8])> {
     let mut number = None;
     let mut hits = None;
-    let mut branch_hits = None;
+    let mut true_hits = None;
+    let mut false_hits = None;
     let mut is_method = false;
     let rest = visit_plain_attributes(attributes, |name, value| {
         match name {
             b"num" | b"number" => number = Some(parse_plain_number(value)?),
             b"count" | b"hits" => hits = Some(parse_plain_number(value)?),
-            b"truecount" | b"falsecount" => {
-                branch_hits = branch_hits.max(Some(parse_plain_number(value)?));
-            }
+            b"truecount" => true_hits = Some(parse_plain_number(value)?),
+            b"falsecount" => false_hits = Some(parse_plain_number(value)?),
             b"type" => match value {
                 b"method" => is_method = true,
                 b"stmt" | b"cond" => {}
@@ -158,19 +168,46 @@ fn read_plain_attributes(attributes: &[u8]) -> Option<(Line, &[u8])> {
         }
         Some(())
     })?;
-    let line = number.zip(hits.or(branch_hits)).filter(|_| !is_method);
+    let hits = line_hits(hits, true_hits, false_hits, branch_coverage);
+    let line = number.zip(hits).filter(|_| !is_method);
     Some((line, rest))
 }
 
-fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Line> {
-    if let Some((line, b"" | b" ")) = read_plain_attributes(event.attributes_raw()) {
+/// The hits of a line from its `count`, `truecount` and `falsecount`.
+fn line_hits(
+    count: Option<u32>,
+    true_hits: Option<u32>,
+    false_hits: Option<u32>,
+    branch_coverage: bool,
+) -> Option<u32> {
+    if branch_coverage {
+        let misses_branch = match count {
+            // OpenClover: how often the condition was true, and how often false.
+            None => true_hits == Some(0) || false_hits == Some(0),
+            // Istanbul (Jest, Vitest): how many branches ran, and how many did not.
+            Some(_) => false_hits > Some(0),
+        };
+        if misses_branch {
+            return Some(0);
+        }
+    }
+    // OpenClover conditionals have no `count`, only how often each branch ran.
+    count.or(true_hits.max(false_hits))
+}
+
+fn read_line_attributes(
+    event: &quick_xml::events::BytesStart<'_>,
+    branch_coverage: bool,
+) -> Result<Line> {
+    let plain = read_plain_attributes(event.attributes_raw(), branch_coverage);
+    if let Some((line, b"" | b" ")) = plain {
         return Ok(line);
     }
 
     let mut number: Option<u32> = None;
     let mut hits: Option<u32> = None;
-    // OpenClover conditionals have no `count`, only how often each branch ran.
-    let mut branch_hits: Option<u32> = None;
+    let mut true_hits: Option<u32> = None;
+    let mut false_hits: Option<u32> = None;
     let mut line_type: Option<String> = None;
 
     for attr in event.attributes() {
@@ -188,11 +225,17 @@ fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Lin
                     .map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
                 hits = parse_u32_lossy(&value);
             }
-            b"truecount" | b"falsecount" => {
+            b"truecount" => {
                 let value = attr
                     .unescape_value()
                     .map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
-                branch_hits = branch_hits.max(parse_u32_lossy(&value));
+                true_hits = parse_u32_lossy(&value);
+            }
+            b"falsecount" => {
+                let value = attr
+                    .unescape_value()
+                    .map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
+                false_hits = parse_u32_lossy(&value);
             }
             b"type" => {
                 let value = attr
@@ -210,7 +253,8 @@ fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Lin
         }
     }
 
-    match (number, hits.or(branch_hits)) {
+    let hits = line_hits(hits, true_hits, false_hits, branch_coverage);
+    match (number, hits) {
         (Some(number), Some(hits)) => Ok(Some((number, hits))),
         _ => Ok(None),
     }
@@ -242,7 +286,9 @@ mod tests {
             "/tests/fixtures/coverage_clover.xml"
         )));
         let mut store = CoverageStore::default();
-        CloverParser.parse(file, &mut store).expect("parse clover");
+        CloverParser::default()
+            .parse(file, &mut store)
+            .expect("parse clover");
 
         let coverage = store
             .file_coverage("src/Calculator.php")
@@ -265,7 +311,7 @@ mod tests {
             "/tests/fixtures/coverage_clover.xml"
         )));
         let mut store = CoverageStore::default();
-        CloverParser
+        CloverParser::default()
             .parse(cov_file, &mut store)
             .expect("parse clover");
 
@@ -286,7 +332,9 @@ mod tests {
             "/tests/fixtures/coverage_clover.xml"
         )));
         let mut store = CoverageStore::default();
-        CloverParser.parse(file, &mut store).expect("parse clover");
+        CloverParser::default()
+            .parse(file, &mut store)
+            .expect("parse clover");
 
         let coverage = store
             .file_coverage("src/Calculator.php")
@@ -298,7 +346,7 @@ mod tests {
 
     fn parse_str(xml: &str) -> CoverageStore {
         let mut store = CoverageStore::default();
-        CloverParser
+        CloverParser::default()
             .parse(Cursor::new(xml), &mut store)
             .expect("parse clover");
         store
@@ -368,7 +416,9 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/coverage_clover.xml"
         )));
-        assert!(CloverParser.can_parse(file).expect("detect clover"));
+        assert!(CloverParser::default()
+            .can_parse(file)
+            .expect("detect clover"));
     }
 
     #[test]
@@ -377,7 +427,9 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/coverage_cobertura.xml"
         )));
-        assert!(!CloverParser.can_parse(file).expect("detect cobertura"));
+        assert!(!CloverParser::default()
+            .can_parse(file)
+            .expect("detect cobertura"));
     }
 
     /// The measured line of a report with one `<line>`, and whether it is covered.
@@ -389,7 +441,7 @@ mod tests {
         ]
         .concat();
         let mut store = CoverageStore::default();
-        CloverParser
+        CloverParser::default()
             .parse(Cursor::new(xml), &mut store)
             .map_err(|err| err.to_string())?;
         let coverage = store.file_coverage("a").expect("lookup").expect("file");
@@ -456,7 +508,7 @@ mod tests {
             r#"<coverage><file name="a.js"></file>
 "#,
         ] {
-            let err = CloverParser
+            let err = CloverParser::default()
                 .parse(Cursor::new(xml), &mut CoverageStore::default())
                 .expect_err(xml);
             assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
@@ -479,7 +531,7 @@ mod tests {
     }
 
     fn detects(xml: &str) -> bool {
-        CloverParser
+        CloverParser::default()
             .can_parse(Cursor::new(xml))
             .expect("detect clover")
     }
