@@ -44,12 +44,15 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
 
             let treat_missing_as_uncovered =
                 matches!(missing_coverage, cli::MissingCoverageMode::Uncovered);
+            let outputs = output_plan.order();
+            let list_covered_lines = outputs.contains(&cli::OutputFormat::Json)
+                || (options.show_covered && outputs.contains(&cli::OutputFormat::Html));
             let report = coverage::analyze_changed_coverage(
                 &changed,
                 &coverage,
                 treat_missing_as_uncovered,
                 &skip_coverage_paths,
-                output_plan.order().contains(&cli::OutputFormat::Json),
+                list_covered_lines,
             )
             .map_err(|err| AppError::usage(err.to_string()))?;
             write_reports(
@@ -57,6 +60,7 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
                 &output_plan,
                 options.annotation_level,
                 options.show_uncovered,
+                options.show_covered,
             )?;
 
             if let Some(threshold) = fail_under {

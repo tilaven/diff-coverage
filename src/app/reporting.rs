@@ -12,6 +12,7 @@ pub(crate) fn write_reports(
     output_plan: &OutputPlan,
     annotation_level: cli::AnnotationLevel,
     show_uncovered: bool,
+    show_covered: bool,
 ) -> Result<(), AppError> {
     let sources = report::SourceDirs::find();
     for format in output_plan.order() {
@@ -65,7 +66,10 @@ pub(crate) fn write_reports(
                 let path = output_plan
                     .path_for(format)
                     .expect("html output path present");
-                let generator = report::HtmlReportGenerator { sources: &sources };
+                let generator = report::HtmlReportGenerator {
+                    sources: &sources,
+                    show_covered,
+                };
                 write_report_to_path(&generator, report, path, "HTML").map_err(AppError::usage)?;
                 eprintln!("Success: HTML report written to {}.", path.display());
             }
