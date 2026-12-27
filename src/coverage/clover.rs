@@ -5,8 +5,8 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 
 use super::{
-    detect_format, parse_plain_number, parse_u32_lossy, visit_plain_attributes, CoverageParser,
-    CoverageSink, Format,
+    detect_format, parse_plain_number, parse_u32_lossy, read_plain_lines, visit_plain_attributes,
+    CoverageParser, CoverageSink, Format, Line,
 };
 use crate::util::path::{current_dir, normalize_path};
 
@@ -41,6 +41,7 @@ impl CoverageParser for CloverParser {
                 Ok(Event::End(_)) => depth -= 1,
                 _ => {}
             }
+            let after_tag = matches!(event, Ok(Event::Start(_) | Event::Empty(_) | Event::End(_)));
             match event {
                 Ok(Event::Start(event)) => match event.name().as_ref() {
                     b"file" => {
@@ -100,6 +101,11 @@ impl CoverageParser for CloverParser {
                 _ => {}
             }
             buf.clear();
+            if let Some(file_path) = current_file.as_deref().filter(|_| after_tag) {
+                read_plain_lines(&mut xml, read_plain_attributes, |number, hits| {
+                    sink.on_line(file_path, number, hits);
+                });
+            }
         }
 
         Ok(())
@@ -126,7 +132,7 @@ fn read_attribute_any(
 }
 
 /// Fast path of `read_line_attributes`, `None` if the line needs the full one.
-fn read_plain_line(attributes: &[u8]) -> Option<Option<(u32, u32)>> {
+fn read_plain_attributes(attributes: &[u8]) -> Option<Line> {
     let mut number = None;
     let mut hits = None;
     let mut branch_hits = None;
@@ -150,8 +156,8 @@ fn read_plain_line(attributes: &[u8]) -> Option<Option<(u32, u32)>> {
     Some(number.zip(hits.or(branch_hits)).filter(|_| !is_method))
 }
 
-fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Option<(u32, u32)>> {
-    if let Some(line) = read_plain_line(event.attributes_raw()) {
+fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Line> {
+    if let Some(line) = read_plain_attributes(event.attributes_raw()) {
         return Ok(line);
     }
 

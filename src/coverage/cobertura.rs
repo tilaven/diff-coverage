@@ -3,8 +3,8 @@ use std::path::{Component, Path, PathBuf};
 
 use super::store::source_key;
 use super::{
-    detect_format, parse_plain_number, parse_u32_lossy, visit_plain_attributes, CoverageParser,
-    CoverageSink, Format,
+    detect_format, parse_plain_number, parse_u32_lossy, read_plain_lines, visit_plain_attributes,
+    CoverageParser, CoverageSink, Format, Line,
 };
 use crate::util::path::{current_dir, normalize_path};
 use quick_xml::events::Event;
@@ -44,6 +44,7 @@ impl CoverageParser for CoberturaParser {
                 Ok(Event::End(_)) => depth -= 1,
                 _ => {}
             }
+            let after_tag = matches!(event, Ok(Event::Start(_) | Event::Empty(_) | Event::End(_)));
             match event {
                 Ok(Event::Start(event)) => match event.name().as_ref() {
                     b"source" => {
@@ -113,6 +114,11 @@ impl CoverageParser for CoberturaParser {
                 _ => {}
             }
             buf.clear();
+            if let Some(file_path) = current_file.as_deref().filter(|_| after_tag) {
+                read_plain_lines(&mut xml, read_plain_attributes, |number, hits| {
+                    sink.on_line(file_path, number, hits);
+                });
+            }
         }
 
         Ok(())
@@ -133,7 +139,7 @@ fn read_attribute(event: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Resu
 }
 
 /// Fast path of `read_line_attributes`, `None` if the line needs the full one.
-fn read_plain_line(attributes: &[u8]) -> Option<Option<(u32, u32)>> {
+fn read_plain_attributes(attributes: &[u8]) -> Option<Line> {
     let mut number = None;
     let mut hits = None;
     visit_plain_attributes(attributes, |name, value| {
@@ -147,8 +153,8 @@ fn read_plain_line(attributes: &[u8]) -> Option<Option<(u32, u32)>> {
     Some(number.zip(hits))
 }
 
-fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Option<(u32, u32)>> {
-    if let Some(line) = read_plain_line(event.attributes_raw()) {
+fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Line> {
+    if let Some(line) = read_plain_attributes(event.attributes_raw()) {
         return Ok(line);
     }
 
