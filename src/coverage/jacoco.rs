@@ -14,17 +14,22 @@ use crate::util::path::{current_dir, normalize_path};
 pub struct JacocoParser {
     /// What to put in front of the package of a file: nothing, or each source root.
     prefixes: Vec<String>,
+    /// Whether a line that ran counts as uncovered when some of its branches did not.
+    branch_coverage: bool,
 }
 
 impl JacocoParser {
     /// JaCoCo names a file by its package only. Without `src_roots` it matches a changed
     /// file whose path ends the same way. With them it can only be below one of those.
-    pub fn new(src_roots: &[PathBuf]) -> Self {
+    pub fn new(src_roots: &[PathBuf], branch_coverage: bool) -> Self {
         let mut prefixes: Vec<String> = src_roots.iter().map(|root| root_prefix(root)).collect();
         if prefixes.is_empty() {
             prefixes.push(String::new());
         }
-        Self { prefixes }
+        Self {
+            prefixes,
+            branch_coverage,
+        }
     }
 
     fn keys(&self, package: &str, file: &str) -> Vec<String> {
@@ -111,7 +116,11 @@ impl CoverageParser for JacocoParser {
                         }
                         b"line" => {
                             if let Some(files) = current_files.as_ref().filter(|_| !line_is_read) {
-                                record_line(sink, files, read_line_attributes(tag)?);
+                                record_line(
+                                    sink,
+                                    files,
+                                    read_line_attributes(tag, self.branch_coverage)?,
+                                );
                             }
                         }
                         _ => {}
@@ -134,11 +143,13 @@ impl CoverageParser for JacocoParser {
             }
             buf.clear();
             line_is_read = match &current_files {
-                Some(files) if after_tag => {
-                    read_plain_lines(&mut xml, read_plain_attributes, |number, hits| {
+                Some(files) if after_tag => read_plain_lines(
+                    &mut xml,
+                    |attributes| read_plain_attributes(attributes, self.branch_coverage),
+                    |number, hits| {
                         record_line(sink, files, Some((number, hits)));
-                    })
-                }
+                    },
+                ),
                 _ => false,
             };
         }
@@ -151,30 +162,41 @@ fn invalid_data(message: impl Into<String>) -> Error {
 
 /// Fast path of `read_line_attributes`, `None` if the line needs the full one. Also returns
 /// the bytes after the attributes.
-fn read_plain_attributes(attributes: &[u8]) -> Option<(Line, &[u8])> {
+fn read_plain_attributes(attributes: &[u8], branch_coverage: bool) -> Option<(Line, &[u8])> {
     let mut number = None;
     let mut covered_instructions = 0;
+    let mut missed_branches = 0;
     let rest = visit_plain_attributes(attributes, |name, value| {
         match name {
             b"nr" => number = Some(parse_plain_number(value)?),
             b"ci" => covered_instructions = parse_plain_number(value)?,
+            b"mb" if branch_coverage => missed_branches = parse_plain_number(value)?,
             _ => {}
         }
         Some(())
     })?;
+    if missed_branches > 0 {
+        covered_instructions = 0;
+    }
     let line = number.map(|number| (number, covered_instructions));
     Some((line, rest))
 }
 
 /// The number of a line and how many of its instructions ran. JaCoCo does not know how
 /// often they did. A line without `ci` counts as not covered.
-fn read_line_attributes(tag: &BytesStart<'_>) -> Result<Line> {
-    if let Some((line, b"" | b" ")) = read_plain_attributes(tag.attributes_raw()) {
+fn read_line_attributes(tag: &BytesStart<'_>, branch_coverage: bool) -> Result<Line> {
+    if let Some((line, b"" | b" ")) = read_plain_attributes(tag.attributes_raw(), branch_coverage) {
         return Ok(line);
     }
     let number = read_attribute(tag, b"nr")?.and_then(|value| value.parse().ok());
-    let covered_instructions =
+    let mut covered_instructions =
         read_attribute(tag, b"ci")?.and_then(|value| parse_u32_lossy(&value));
+    if branch_coverage {
+        let missed_branches = read_attribute(tag, b"mb")?.and_then(|value| parse_u32_lossy(&value));
+        if missed_branches > Some(0) {
+            covered_instructions = None;
+        }
+    }
     Ok(number.map(|number| (number, covered_instructions.unwrap_or(0))))
 }
 
@@ -190,7 +212,7 @@ mod tests {
     fn parse(xml: &str, src_roots: &[&str]) -> CoverageStore {
         let roots: Vec<PathBuf> = src_roots.iter().map(PathBuf::from).collect();
         let mut store = CoverageStore::default();
-        JacocoParser::new(&roots)
+        JacocoParser::new(&roots, false)
             .parse(xml.as_bytes(), &mut store)
             .expect("parse jacoco");
         store
@@ -205,7 +227,7 @@ mod tests {
     #[test]
     fn recognizes_only_jacoco_reports() {
         let can_parse = |xml: &str| {
-            JacocoParser::new(&[])
+            JacocoParser::new(&[], false)
                 .can_parse(xml.as_bytes())
                 .expect("detect")
         };
@@ -299,7 +321,7 @@ mod tests {
             "<report><package name=\"a\"><sourcefile name=\"A.java\"><line nr=\"1\" ci",
         ] {
             let mut store = CoverageStore::default();
-            let result = JacocoParser::new(&[]).parse(xml.as_bytes(), &mut store);
+            let result = JacocoParser::new(&[], false).parse(xml.as_bytes(), &mut store);
             assert!(result.is_err(), "{xml}");
         }
     }
@@ -341,7 +363,7 @@ mod tests {
     fn reads_the_same_whatever_is_in_the_buffer() {
         fn parse(bytes: &[u8], size: usize) -> (Vec<String>, String) {
             let mut recorder = Recorder::default();
-            let result = JacocoParser::new(&[]).parse(Chunks { bytes, size }, &mut recorder);
+            let result = JacocoParser::new(&[], false).parse(Chunks { bytes, size }, &mut recorder);
             (recorder.calls, format!("{result:?}"))
         }
 

@@ -1,9 +1,13 @@
+mod config;
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use clap::{Args, CommandFactory, FromArgMatches, Parser, ValueEnum, ValueHint};
+use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, ValueEnum, ValueHint};
 use regex::Regex;
+
+pub use config::default_config_file;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ValueEnum)]
 #[value(rename_all = "kebab_case")]
@@ -160,6 +164,18 @@ pub struct CliOptions {
     #[arg(
         long,
         value_name = "PATH",
+        help = "TOML file with settings [default: diff-coverage.toml, if it exists]"
+    )]
+    config_file: Option<PathBuf>,
+    #[arg(
+        long,
+        conflicts_with = "config_file",
+        help = "Do not read settings from diff-coverage.toml"
+    )]
+    no_config: bool,
+    #[arg(
+        long,
+        value_name = "PATH",
         help = "Diff to analyze; without it, git compares the working tree with --compare-branch"
     )]
     pub diff_file: Option<PathBuf>,
@@ -176,12 +192,24 @@ pub struct CliOptions {
     #[arg(long, value_name = "PERCENT")]
     pub fail_under: Option<f64>,
     #[arg(
+        long,
+        value_name = "LINES",
+        default_value_t = 0,
+        help = "Ignore --fail-under if fewer changed lines than this are measured"
+    )]
+    pub minimum_change: usize,
+    #[arg(
         long = "missing-coverage",
         value_name = "MODE",
         default_value = "ignore",
         help = "How to handle files missing from coverage: uncovered or ignore"
     )]
     pub missing_coverage: MissingCoverageMode,
+    #[arg(
+        long,
+        help = "Count a line as uncovered when only some of its branches ran"
+    )]
+    pub branch_coverage: bool,
     #[arg(
         long = "skip-coverage-path",
         value_name = "REGEX",
@@ -325,7 +353,10 @@ pub fn parse_args<I>(args: I) -> Result<CliOptions, String>
 where
     I: IntoIterator<Item = OsString>,
 {
-    let matches = match cli_command().try_get_matches_from(args) {
+    let args: Vec<OsString> = args.into_iter().collect();
+    // Without any argument, everything can still come from the settings file.
+    let command = || cli_command().arg_required_else_help(args.len() > 1);
+    let mut matches = match command().try_get_matches_from(&args) {
         Ok(matches) => matches,
         Err(err) => {
             if matches!(
@@ -341,12 +372,27 @@ where
         }
     };
 
+    if let Some(path) = config_file(&matches) {
+        // The command line alone is valid, so an error now is in the file.
+        matches = config::with_config_file(command(), &matches, &path)?
+            .try_get_matches_from(&args)
+            .map_err(|err| config::config_error(&path, &err.to_string()))?;
+    }
+
     let mut options = CliOptions::from_arg_matches(&matches).map_err(|err| err.to_string())?;
     options.skip_coverage_paths = std::mem::take(&mut options.skip_coverage_path_lists)
         .into_iter()
         .flat_map(|list| list.0)
         .collect();
     Ok(options)
+}
+
+fn config_file(matches: &ArgMatches) -> Option<PathBuf> {
+    if matches.get_flag("no_config") {
+        return None;
+    }
+    let given = matches.get_one::<PathBuf>("config_file").cloned();
+    given.or_else(default_config_file)
 }
 
 pub fn print_help() {
@@ -401,6 +447,14 @@ mod tests {
         assert_eq!(git.compare_branch, "dev");
         assert_eq!(git.diff_range_notation, DiffRange::TwoDots);
         assert!(parse(&["--diff-range-notation", "...."]).is_err());
+    }
+
+    #[test]
+    fn parses_branch_coverage() {
+        let parse = |args: &[&str]| super::parse_args(args.iter().map(OsString::from));
+        assert!(!parse(&["bin", "cov.xml"]).expect("parse").branch_coverage);
+        let options = parse(&["bin", "cov.xml", "--branch-coverage"]).expect("parse");
+        assert!(options.branch_coverage);
     }
 
     #[test]
@@ -615,6 +669,18 @@ mod tests {
         assert_eq!(skip_patterns(r"a\\,b"), [r"a\\", "b"]);
         assert_eq!(skip_patterns("a},b]"), ["a}", "b]"]);
         assert_eq!(skip_patterns("ą{1,2},ż"), ["ą{1,2}", "ż"]);
+    }
+
+    #[test]
+    fn parses_minimum_change() {
+        let parse = |args: &[&str]| super::parse_args(args.iter().map(OsString::from));
+        assert_eq!(parse(&["bin", "cov.xml"]).expect("parse").minimum_change, 0);
+        let options = parse(&["bin", "cov.xml", "--minimum-change", "10"]).expect("parse");
+        assert_eq!(options.minimum_change, 10);
+        for value in ["-1", "1.5", "many", ""] {
+            let option = format!("--minimum-change={value}");
+            assert!(parse(&["bin", "cov.xml", &option]).is_err(), "{value}");
+        }
     }
 
     #[test]
