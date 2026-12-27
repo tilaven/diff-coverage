@@ -1,13 +1,13 @@
-use std::io::{BufWriter, Write};
+use std::io::Write;
 
 use super::{CoverageReport, ReportGenerator, UncoveredFile};
-use crate::util::io::BUFFER_SIZE;
+use crate::util::io::PieceWriter;
 
 pub struct GitlabReportGenerator;
 
 impl ReportGenerator for GitlabReportGenerator {
     fn write_report(&self, report: &CoverageReport, out: &mut dyn Write) -> Result<(), String> {
-        let mut out = BufWriter::with_capacity(BUFFER_SIZE, out);
+        let mut out = PieceWriter::new(out);
         write_issues(&report.uncovered_files, &mut out)
             .and_then(|()| out.flush())
             .map_err(|err| err.to_string())
