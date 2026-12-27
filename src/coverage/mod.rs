@@ -100,6 +100,55 @@ pub(crate) fn parse_u32_lossy(value: &str) -> Option<u32> {
     })
 }
 
+/// The number and hits of a `<line>`, `None` if it does not measure anything.
+pub(crate) type Line = Option<(u32, u32)>;
+
+/// Reads the `<line .../>` elements that come next, as long as they are written the usual
+/// way and are complete in the buffer. This is only a shortcut: it stops before anything
+/// else, and quick-xml continues from there.
+///
+/// Call it only after a start, end or empty tag. Then quick-xml has read up to the `>`;
+/// after a text it has already taken the next `<`. `xml` has to trim text, because the
+/// white space after a tag is skipped whatever follows it.
+pub(crate) fn read_plain_lines<R: Read>(
+    xml: &mut Reader<BufReader<R>>,
+    read_attributes: impl Fn(&[u8]) -> Option<Line>,
+    mut on_line: impl FnMut(u32, u32),
+) {
+    let mut stream = xml.stream();
+    let buffer = stream.get_ref().buffer();
+    let mut rest = skip_white_space(buffer);
+    while let Some((line, after)) = read_plain_line(rest, &read_attributes) {
+        if let Some((number, hits)) = line {
+            on_line(number, hits);
+        }
+        rest = skip_white_space(after);
+    }
+    let used = buffer.len() - rest.len();
+    stream.consume(used);
+}
+
+/// Skips what XML calls white space. The standard library would also skip a form feed.
+fn skip_white_space(mut bytes: &[u8]) -> &[u8] {
+    while let [b' ' | b'\t' | b'\r' | b'\n', rest @ ..] = bytes {
+        bytes = rest;
+    }
+    bytes
+}
+
+/// One line of `read_plain_lines` and the bytes after it.
+fn read_plain_line(
+    bytes: &[u8],
+    read_attributes: impl Fn(&[u8]) -> Option<Line>,
+) -> Option<(Line, &[u8])> {
+    let tag = bytes.strip_prefix(b"<line")?;
+    // A `>` inside a value is not the end. Then the value has no closing quote here, and
+    // `read_attributes` returns `None`.
+    let end = tag.iter().position(|&byte| byte == b'>')?;
+    let line = read_attributes(tag[..end].strip_suffix(b"/")?)?;
+    Some((line, &tag[end + 1..]))
+}
+
 /// Visits the attributes of a tag written the usual way: ` name="value"` with one space.
 /// Returns `None` for anything else, for repeated names and when `visit` does. Then the
 /// caller has to start again with quick-xml, which also reports the errors.
@@ -112,9 +161,10 @@ pub(crate) fn visit_plain_attributes<'a>(
 
     while !matches!(rest, b"" | b" ") {
         let attribute = rest.strip_prefix(b" ")?;
+        // Quotes in a name are not plain: quick-xml would search the end of the tag after them.
         let name_end = attribute
             .iter()
-            .position(|byte| matches!(byte, b'=' | b' ' | b'\t' | b'\r' | b'\n'))?;
+            .position(|byte| matches!(byte, b'=' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\''))?;
         let (name, value) = attribute.split_at(name_end);
         let value = value.strip_prefix(b"=\"")?;
         let value_end = value.iter().position(|&byte| byte == b'"')?;
@@ -227,14 +277,19 @@ pub fn analyze_changed_coverage(
 
 #[cfg(test)]
 mod tests {
+    use super::clover::CloverParser;
+    use super::cobertura::CoberturaParser;
     use super::{
-        analyze_changed_coverage, detect_format, parse_plain_number, visit_plain_attributes, Format,
+        analyze_changed_coverage, detect_format, parse_plain_number, read_plain_lines,
+        visit_plain_attributes, CoverageParser, Format,
     };
     use crate::coverage::store::CoverageStore;
     use crate::coverage::CoverageSink;
     use crate::diff::types::ChangedFile;
+    use quick_xml::events::Event;
+    use quick_xml::Reader;
     use regex::Regex;
-    use std::io::Read;
+    use std::io::{BufReader, Read};
 
     #[test]
     fn rejects_content_that_is_not_xml_without_reading_it_all() {
@@ -261,6 +316,165 @@ mod tests {
         }
     }
 
+    /// Everything a parser reported, in order.
+    #[derive(Default)]
+    struct Recorder(Vec<String>);
+
+    impl CoverageSink for Recorder {
+        fn on_file(&mut self, file_path: &str) {
+            self.0.push(file_path.to_string());
+        }
+
+        fn on_line(&mut self, file_path: &str, line: u32, hits: u32) {
+            self.0.push(format!("{file_path}:{line}={hits}"));
+        }
+    }
+
+    /// Returns at most `size` bytes per read, so that the buffer never holds more.
+    struct Chunks<'a> {
+        bytes: &'a [u8],
+        size: usize,
+    }
+
+    impl Read for Chunks<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let len = self.size.min(buf.len());
+            self.bytes.read(&mut buf[..len])
+        }
+    }
+
+    /// Parses `xml` in both formats and checks that the result is the same for all chunk
+    /// sizes. With one byte in the buffer quick-xml has to read every line itself.
+    fn check_chunks(xml: &str, sizes: &[usize]) {
+        fn parse(parser: impl CoverageParser, xml: &str, size: usize) -> (Vec<String>, String) {
+            let bytes = xml.as_bytes();
+            let mut recorder = Recorder::default();
+            let result = parser.parse(Chunks { bytes, size }, &mut recorder);
+            (recorder.0, format!("{result:?}"))
+        }
+
+        let cobertura = parse(CoberturaParser, xml, 1);
+        let clover = parse(CloverParser, xml, 1);
+        for &size in sizes {
+            assert!(
+                parse(CoberturaParser, xml, size) == cobertura,
+                "{size} {xml}"
+            );
+            assert!(parse(CloverParser, xml, size) == clover, "{size} {xml}");
+        }
+    }
+
+    #[test]
+    fn reads_lines_the_same_with_any_buffer_content() {
+        let line = r#"<line number="1" hits="2"/>"#;
+        for lines in [
+            "",
+            "<line/><line />",
+            "\n\t<line number=\"3\" hits=\"0\"/>\r\n <line number=\"4\" hits=\"1\" /> ",
+            r#"<line number="3" type="method" hits="1"/><line number="4" type="x" hits="1"/>"#,
+            // Where the tag ends.
+            r#"<line number="3" a="/>" hits="1"/>"#,
+            r#"<line number="3" a="'" hits="1"/><line b="'"/>"#,
+            r#"<line number="3" a'="1"/><line b'="1" hits="1"/>"#,
+            r#"<line number="3" a>="1" hits="1"/>"#,
+            r#"<line number="3" hits="1"/ >"#,
+            r#"<line number="3" hits="1" /="2"/>"#,
+            r#"<line number="3" hits="1"//>"#,
+            // Lines that are left to quick-xml.
+            r#"<line number="3" hits="1"></line>"#,
+            r#"<line number="3" hits="1"><conditions><condition/></conditions></line>"#,
+            r#"<line number='3' hits="1"/><line number="&#52;" hits="1e3"/>"#,
+            r#"<lines number="3" hits="1"/><lineage/><line:a/>"#,
+            // White space for `char`, but not in XML.
+            "\x0c<line number=\"3\" hits=\"1\"/>",
+            // After text, comments and the like.
+            r#"text<line number="3" hits="1"/>"#,
+            r#"text<<line number="3" hits="1"/>"#,
+            r#"<!--<line number="3" hits="1"/>--><line number="4" hits="1"/>"#,
+            r#"<![CDATA[<line number="3" hits="1"/>]]><line number="4" hits="1"/>"#,
+            r#"<?a <line number="3" hits="1"/>?><line number="4" hits="1"/>"#,
+            r#"<source>src<line number="3" hits="1"/> x </source></sources>"#,
+            "<line/> \n text \n <line/> \n ",
+            // Outside of a file.
+            r#"</class><line number="3" hits="1"/><line a/><class filename="b">"#,
+            r#"</file><line number="3" hits="1"/><line a/><file name="b">"#,
+            // Errors.
+            r#"<line number="3" hits="1" hits="1"/>"#,
+            r#"<line number="3" hits="1" a/>"#,
+            r#"<line number="3" hits="1"/></b>"#,
+            r#"<line number="3" hits="1"/"#,
+            r#"<line number="3" hits="1"/><"#,
+        ] {
+            let sizes: Vec<usize> = (2..120).chain([usize::MAX]).collect();
+            for (start, end) in [
+                (r#"<class filename="a">"#, "</class>"),
+                (r#"<file name="a">"#, "</file>"),
+            ] {
+                let xml = format!("<coverage>{start}{line}{lines}{line}{end}</coverage>");
+                check_chunks(&xml, &sizes);
+                check_chunks(&format!("\u{feff}{xml}\n"), &sizes);
+                // Cut off inside or right after a line.
+                for cut in 0..=line.len() + end.len() + 11 {
+                    if let Some(xml) = xml.get(..xml.len() - cut) {
+                        check_chunks(xml, &[usize::MAX]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reads_lines_across_the_border_of_the_buffer() {
+        let lines = "\n  <line number=\"12\" hits=\"3\"/>".repeat(5000);
+        for padding in 0..32 {
+            let padding = " ".repeat(padding);
+            let xml =
+                format!("<coverage>{padding}<class filename=\"a\">{lines}</class></coverage>");
+            assert!(xml.len() > 2 * crate::util::io::BUFFER_SIZE);
+            check_chunks(&xml, &[usize::MAX]);
+        }
+    }
+
+    #[test]
+    fn takes_plain_lines_out_of_the_buffer_only() {
+        let xml = r#"<a> <line n="1"/><line n="2" /> <line n='3'/><line n="4"/>"#;
+        let mut reader = Reader::from_reader(BufReader::new(xml.as_bytes()));
+        reader.config_mut().trim_text(true);
+        let mut lines = Vec::new();
+        let mut read_lines = |reader: &mut Reader<_>| {
+            read_plain_lines(
+                reader,
+                |attributes| {
+                    let mut line = None;
+                    visit_plain_attributes(attributes, |_, value| {
+                        line = Some((parse_plain_number(value)?, 0));
+                        Some(())
+                    })?;
+                    Some(line)
+                },
+                |number, _| lines.push(number),
+            );
+        };
+
+        // Nothing is in the buffer before the first event.
+        read_lines(&mut reader);
+        assert_eq!(reader.buffer_position(), 0);
+
+        let mut buf = Vec::new();
+        reader.read_event_into(&mut buf).expect("<a>");
+        read_lines(&mut reader);
+        let rest = r#"<line n='3'/><line n="4"/>"#;
+        assert_eq!(reader.get_ref().buffer(), rest.as_bytes());
+        // quick-xml knows about the bytes that it did not read itself.
+        assert_eq!(reader.buffer_position(), (xml.len() - rest.len()) as u64);
+
+        let event = reader.read_event_into(&mut buf).expect("line 3");
+        assert!(matches!(event, Event::Empty(_)));
+        read_lines(&mut reader);
+        assert!(reader.get_ref().buffer().is_empty());
+        assert_eq!(lines, [1, 2, 4]);
+    }
+
     #[test]
     fn visits_only_plain_attributes() {
         fn visit(attributes: &str) -> Option<Vec<(&[u8], &[u8])>> {
@@ -285,6 +499,7 @@ mod tests {
             r#" a= "1""#,
             r#" a='1'"#,
             r#" a="1"b="2""#,
+            r#" a'="1""#,
             r#" a="1" a="1""#,
             r#" ="1""#,
             r#" a="1"#,
