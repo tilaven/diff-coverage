@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use clap::parser::ValueSource;
 use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, ValueEnum, ValueHint};
 use regex::Regex;
 
@@ -239,10 +240,18 @@ pub struct CliOptions {
         value_parser = parse_output_target
     )]
     pub outputs: Vec<OutputTarget>,
+    #[arg(
+        long,
+        help = "Only for --output json=PATH: list all files with their covered lines too"
+    )]
+    pub json_all_files: bool,
     #[arg(long, help = "Show the code of uncovered lines in the cli output")]
     pub show_uncovered: bool,
-    #[arg(long, help = "Show the code of covered lines too in the html output")]
-    pub show_covered: bool,
+    #[arg(
+        long,
+        help = "Only for --output html=PATH: show the code of covered lines too, in green"
+    )]
+    pub html_show_covered: bool,
     #[arg(
         long,
         value_name = "LEVEL",
@@ -266,6 +275,9 @@ pub struct CliOptions {
     /// The settings file that was read.
     #[arg(skip)]
     pub settings_file: Option<PathBuf>,
+    /// Options on the command line that have no effect, each with the output that it needs.
+    #[arg(skip)]
+    pub unused_options: Vec<(&'static str, &'static str)>,
 }
 
 /// The regexes given to one `--skip-coverage-path` occurrence.
@@ -404,7 +416,37 @@ where
         .flat_map(|list| list.0)
         .collect();
     options.settings_file = settings_file;
+    options.unused_options = unused_options(&matches, &options.outputs);
     Ok(options)
+}
+
+/// Only looks at the command line, because a settings file can be shared by runs with
+/// different outputs.
+fn unused_options(
+    matches: &ArgMatches,
+    outputs: &[OutputTarget],
+) -> Vec<(&'static str, &'static str)> {
+    let mut unused = Vec::new();
+    for (id, option, format, output) in [
+        (
+            "json_all_files",
+            "--json-all-files",
+            OutputFormat::Json,
+            "--output json=PATH",
+        ),
+        (
+            "html_show_covered",
+            "--html-show-covered",
+            OutputFormat::Html,
+            "--output html=PATH",
+        ),
+    ] {
+        let is_given = matches.value_source(id) == Some(ValueSource::CommandLine);
+        if is_given && !outputs.iter().any(|target| target.format == format) {
+            unused.push((option, output));
+        }
+    }
+    unused
 }
 
 fn config_file(matches: &ArgMatches) -> Option<PathBuf> {
@@ -727,11 +769,17 @@ mod tests {
     }
 
     #[test]
-    fn parses_show_covered() {
+    fn parses_html_show_covered() {
         let parse = |args: &[&str]| super::parse_args(args.iter().map(OsString::from));
-        assert!(!parse(&["bin", "cov.xml"]).expect("parse").show_covered);
-        let options = parse(&["bin", "cov.xml", "--show-covered"]).expect("parse");
-        assert!(options.show_covered);
+        assert!(!parse(&["bin", "cov.xml"]).expect("parse").html_show_covered);
+        let options = parse(&["bin", "cov.xml", "--html-show-covered"]).expect("parse");
+        assert!(options.html_show_covered);
+        assert_eq!(
+            options.unused_options,
+            [("--html-show-covered", "--output html=PATH")]
+        );
+        let args = ["bin", "cov.xml", "--html-show-covered", "--output=html=a"];
+        assert!(parse(&args).expect("parse").unused_options.is_empty());
     }
 
     #[test]

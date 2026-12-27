@@ -28,6 +28,9 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
     if let Some(path) = &options.settings_file {
         messages::detail(format_args!("Using settings from {}.", path.display()));
     }
+    for (option, output) in &options.unused_options {
+        messages::warning(format_args!("{option} has no effect without {output}"));
+    }
 
     let diff_file = options.diff_file;
     let coverage_paths = options.coverage_paths;
@@ -55,8 +58,9 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
             let treat_missing_as_uncovered =
                 matches!(missing_coverage, cli::MissingCoverageMode::Uncovered);
             let outputs = output_plan.order();
-            let list_covered_lines = outputs.contains(&cli::OutputFormat::Json)
-                || (options.show_covered && outputs.contains(&cli::OutputFormat::Html));
+            let list_covered_lines = (options.json_all_files
+                && outputs.contains(&cli::OutputFormat::Json))
+                || (options.html_show_covered && outputs.contains(&cli::OutputFormat::Html));
             let report = coverage::analyze_changed_coverage(
                 &changed,
                 &coverage,
@@ -69,8 +73,9 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
                 &report,
                 &output_plan,
                 options.annotation_level,
+                options.json_all_files,
                 options.show_uncovered,
-                options.show_covered,
+                options.html_show_covered,
             )?;
 
             if let Some(threshold) = fail_under {

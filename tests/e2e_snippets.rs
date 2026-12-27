@@ -146,9 +146,13 @@ fn html_report_marks_covered_lines_when_asked() {
     };
 
     assert_eq!(covered_lines(&["--output", &target]), 0);
-    assert_eq!(covered_lines(&["--output", &target, "--show-covered"]), 1);
+    assert_eq!(
+        covered_lines(&["--output", &target, "--html-show-covered"]),
+        1
+    );
     // The JSON report needs the covered lines too, but the page has to stay the same.
     let json = format!("json={}", dir.join("report.json").display());
-    assert_eq!(covered_lines(&["--output", &target, "--output", &json]), 0);
+    let args = ["--output", &target, "--output", &json, "--json-all-files"];
+    assert_eq!(covered_lines(&args), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
