@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::io::{ErrorKind, Seek, SeekFrom};
+use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use owo_colors::OwoColorize;
 
@@ -14,20 +16,104 @@ pub(crate) fn load_changed_files(path: &Path) -> Result<Vec<diff::types::Changed
     diff::git::parse_unified_diff(reader).map_err(|err| err.to_string())
 }
 
+/// Each thread has to have this many bytes of reports to read, or starting it
+/// takes longer than it saves.
+const MIN_BYTES_PER_THREAD: u64 = 1024 * 1024;
+/// Every thread collects a store of its own, so more of them need more memory.
+const MAX_THREADS: usize = 4;
+
 pub(crate) fn load_coverage_files(
     paths: &[PathBuf],
 ) -> Result<coverage::store::CoverageStore, String> {
-    let mut store = coverage::store::CoverageStore::default();
     // Symlinks and overlapping arguments can lead to the same file again.
-    let mut read_files = HashSet::new();
-    for path in paths {
+    let mut identities = HashSet::new();
+    let files: Vec<&Path> = paths
+        .iter()
+        .map(PathBuf::as_path)
         // Some readable paths, such as /dev/stdin, cannot be canonicalized.
-        let identity = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-        if read_files.insert(identity) {
-            load_coverage_file(path, &mut store)?;
+        .filter(|path| {
+            identities.insert(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+        })
+        .collect();
+    read_with_threads(&files, thread_count(&files))
+}
+
+fn thread_count(files: &[&Path]) -> usize {
+    if files.len() < 2 {
+        return 1;
+    }
+    let bytes: u64 = files
+        .iter()
+        .filter_map(|file| std::fs::metadata(file).ok())
+        .map(|metadata| metadata.len())
+        .sum();
+    let useful = usize::try_from(bytes / MIN_BYTES_PER_THREAD)
+        .unwrap_or(MAX_THREADS)
+        .min(MAX_THREADS)
+        .min(files.len());
+    if useful < 2 {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(1, |cpus| useful.min(cpus.get()))
+}
+
+/// Reads the files on the current thread and `threads - 1` others.
+fn read_with_threads(
+    files: &[&Path],
+    threads: usize,
+) -> Result<coverage::store::CoverageStore, String> {
+    let next = AtomicUsize::new(0);
+    // Reads files until none is left. An error comes with the index of its file.
+    let read_files = || {
+        let mut store = coverage::store::CoverageStore::default();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(file) = files.get(index) else {
+                return Ok(store);
+            };
+            if let Err(message) = load_coverage_file(file, &mut store) {
+                // No thread has to start another file.
+                next.store(files.len(), Ordering::Relaxed);
+                return Err((index, message));
+            }
+        }
+    };
+
+    let results = std::thread::scope(|scope| {
+        // If a thread cannot be started, the others read its share.
+        let helpers: Vec<_> = (1..threads)
+            .map_while(|_| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, read_files)
+                    .ok()
+            })
+            .collect();
+        let mut results = vec![read_files()];
+        for helper in helpers {
+            results.push(helper.join().unwrap_or_else(|panic| resume_unwind(panic)));
+        }
+        results
+    });
+
+    let mut merged = coverage::store::CoverageStore::default();
+    let mut first_error: Option<(usize, String)> = None;
+    for result in results {
+        match result {
+            Ok(store) if merged.files.is_empty() => merged = store,
+            Ok(store) => merged.merge(store),
+            // Files are started in order, so all those before a broken one were read
+            // too, and the first broken one is always among the errors.
+            Err(error) => {
+                if first_error.as_ref().is_none_or(|first| error.0 < first.0) {
+                    first_error = Some(error);
+                }
+            }
         }
     }
-    Ok(store)
+    match first_error {
+        Some((_, message)) => Err(message),
+        None => Ok(merged),
+    }
 }
 
 fn load_coverage_file(
@@ -185,4 +271,127 @@ fn list_files_recursive(
 fn links_to_itself(path: &Path) -> bool {
     std::fs::read_link(path)
         .is_ok_and(|target| path.parent().is_some_and(|dir| dir.join(target) == path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{load_coverage_files, read_with_threads, thread_count, MIN_BYTES_PER_THREAD};
+    use std::path::{Path, PathBuf};
+
+    /// A scratch directory, removed on drop.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("diff_coverage_{name}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+
+        fn write(&self, name: &str, content: &str) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, content).expect("write file");
+            path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// `line` of `shared.rs` is covered, `line + 1` is not. `own.rs` has its own entry.
+    fn report(line: usize) -> String {
+        format!(
+            r#"<coverage><packages><package><classes>
+            <class filename="shared.rs"><lines>
+            <line number="{line}" hits="1"/><line number="{}" hits="0"/></lines></class>
+            <class filename="own_{line}.rs"><lines><line number="1" hits="1"/></lines></class>
+            </classes></package></packages></coverage>"#,
+            line + 1
+        )
+    }
+
+    fn as_paths(files: &[PathBuf]) -> Vec<&Path> {
+        files.iter().map(PathBuf::as_path).collect()
+    }
+
+    #[test]
+    fn merges_reports_the_same_with_any_number_of_threads() {
+        let dir = TempDir::new("merge");
+        let files: Vec<PathBuf> = (1..=20)
+            .map(|line| dir.write(&format!("{line}.xml"), &report(line)))
+            .collect();
+
+        for threads in [1, 2, 4, 30] {
+            let store = read_with_threads(&as_paths(&files), threads).expect("store");
+            assert_eq!(store.files.len(), 21, "{threads}");
+            let shared = store.get("shared.rs").expect("shared");
+            assert_eq!(shared.measured_lines(), (1..=21).collect::<Vec<_>>());
+            assert_eq!(shared.covered_lines(), (1..=20).collect::<Vec<_>>());
+            for line in 1..=20 {
+                let own = store.get(&format!("own_{line}.rs")).expect("own");
+                assert_eq!(own.covered_lines(), [1]);
+            }
+        }
+    }
+
+    #[test]
+    fn reports_the_first_broken_file_with_any_number_of_threads() {
+        let dir = TempDir::new("broken");
+        let mut files = vec![dir.write("good.xml", &report(1))];
+        // The first broken one takes the longest to be recognized as such.
+        let lines = r#"<line number="1" hits="1"/>"#.repeat(20_000);
+        files.push(dir.write(
+            "first.xml",
+            &format!("<coverage><packages>{lines}</coverage>"),
+        ));
+        files.push(dir.write("text.xml", "text"));
+        files.push(dir.0.join("missing.xml"));
+        files.push(dir.write("cut.xml", "<coverage><packages>"));
+
+        for _ in 0..20 {
+            let expected = read_with_threads(&as_paths(&files), 1).err();
+            assert!(expected
+                .as_ref()
+                .is_some_and(|message| message.contains("first.xml")));
+            for threads in [2, 4, 30] {
+                let error = read_with_threads(&as_paths(&files), threads).err();
+                assert_eq!(error, expected, "{threads}");
+            }
+        }
+    }
+
+    #[test]
+    fn starts_threads_only_for_several_large_files() {
+        let dir = TempDir::new("threads");
+        let small = dir.write("small.xml", &report(1));
+        let large = dir.write("large.xml", "");
+        std::fs::File::options()
+            .write(true)
+            .open(&large)
+            .and_then(|file| file.set_len(100 * MIN_BYTES_PER_THREAD))
+            .expect("resize");
+        let (small, large) = (small.as_path(), large.as_path());
+
+        assert_eq!(thread_count(&[]), 1);
+        assert_eq!(thread_count(&[large]), 1);
+        assert_eq!(thread_count(&[small; 50]), 1);
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        assert_eq!(thread_count(&[small, large]), cpus.min(2));
+        assert_eq!(thread_count(&[large; 50]), cpus.min(4));
+    }
+
+    #[test]
+    fn reads_a_repeated_file_once() {
+        let dir = TempDir::new("repeated");
+        let file = dir.write("report.xml", &report(1));
+        let other_name = dir.0.join(".").join("report.xml");
+
+        let store = load_coverage_files(&[file, other_name]).expect("store");
+        assert_eq!(store.files.len(), 2);
+    }
 }

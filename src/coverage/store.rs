@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use owo_colors::OwoColorize;
 
@@ -11,16 +11,16 @@ use super::CoverageSink;
 #[derive(Default)]
 pub struct CoverageStore {
     /// The index in `coverage` of every file, by its key.
-    pub files: HashMap<Rc<str>, usize>,
+    pub files: HashMap<Arc<str>, usize>,
     coverage: Vec<FileCoverage>,
     /// The file used last. Reports list the lines of a file one after another, so
     /// most lines need no search in `files`.
-    last_file: Option<(Rc<str>, usize)>,
+    last_file: Option<(Arc<str>, usize)>,
     /// Set once a key carries the full path of its file, see `source_key`.
     has_full_paths: bool,
     /// The keys of `files` ordered by the last segment of the file name, built by
     /// the first lookup that needs it.
-    keys_by_name: OnceCell<Vec<Rc<str>>>,
+    keys_by_name: OnceCell<Vec<Arc<str>>>,
 }
 
 #[derive(Default, Clone, Debug)]
@@ -106,7 +106,7 @@ impl CoverageStore {
     /// Keys whose file name shares its trailing segments with `path`.
     fn matching_keys(&self, path: &str) -> Vec<&str> {
         let keys = self.keys_by_name.get_or_init(|| {
-            let mut keys: Vec<Rc<str>> = self.files.keys().cloned().collect();
+            let mut keys: Vec<Arc<str>> = self.files.keys().cloned().collect();
             keys.sort_unstable_by(|a, b| file_name(name_of(a)).cmp(file_name(name_of(b))));
             keys
         });
@@ -133,12 +133,12 @@ impl CoverageStore {
     /// Makes the file the last used one and returns its index.
     fn find_or_add_file(&mut self, file_path: &str) -> usize {
         let (key, index) = match self.files.get_key_value(file_path) {
-            Some((key, &index)) => (Rc::clone(key), index),
+            Some((key, &index)) => (Arc::clone(key), index),
             None => {
-                let key: Rc<str> = Rc::from(file_path);
+                let key: Arc<str> = Arc::from(file_path);
                 let index = self.coverage.len();
                 self.coverage.push(FileCoverage::default());
-                self.files.insert(Rc::clone(&key), index);
+                self.files.insert(Arc::clone(&key), index);
                 self.has_full_paths |= full_of(file_path).is_some();
                 self.keys_by_name.take();
                 (key, index)
@@ -146,6 +146,13 @@ impl CoverageStore {
         };
         self.last_file = Some((key, index));
         index
+    }
+
+    /// Adds everything that `other` holds.
+    pub(crate) fn merge(&mut self, other: Self) {
+        for (key, index) in other.files {
+            self.file_mut(&key).merge(&other.coverage[index]);
+        }
     }
 }
 
@@ -427,6 +434,31 @@ mod tests {
             let coverage = store.get(key).expect("coverage");
             assert_eq!(coverage.covered_lines(), lines, "{key}");
         }
+    }
+
+    #[test]
+    fn merges_another_store() {
+        let mut store = CoverageStore::default();
+        store.on_line("a.rs", 1, 1);
+        store.on_line("a.rs", 2, 0);
+        let mut other = CoverageStore::default();
+        // Other positions in the store than above, and a key with a full path.
+        other.on_line("b.rs\0lib/b.rs", 5, 1);
+        other.on_file("empty.rs");
+        other.on_line("a.rs", 2, 1);
+        other.on_line("a.rs", 300, 0);
+        assert!(store.file_coverage("b.rs").expect("lookup").is_none());
+
+        store.merge(other);
+
+        assert_eq!(store.files.len(), 3);
+        let coverage = store.get("a.rs").expect("coverage");
+        assert_eq!(coverage.measured_lines(), [1, 2, 300]);
+        assert_eq!(coverage.covered_lines(), [1, 2]);
+        for path in ["b.rs", "empty.rs"] {
+            assert!(store.file_coverage(path).expect("lookup").is_some());
+        }
+        assert!(store.has_full_paths);
     }
 
     #[test]
