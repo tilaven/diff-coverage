@@ -12,6 +12,7 @@ pub enum OutputFormat {
     Summary,
     Github,
     Gitlab,
+    Html,
     Json,
     Markdown,
 }
@@ -29,7 +30,10 @@ impl OutputFormat {
     pub fn requires_path(self) -> bool {
         match self {
             OutputFormat::Cli | OutputFormat::Summary | OutputFormat::Github => false,
-            OutputFormat::Gitlab | OutputFormat::Json | OutputFormat::Markdown => true,
+            OutputFormat::Gitlab
+            | OutputFormat::Html
+            | OutputFormat::Json
+            | OutputFormat::Markdown => true,
         }
     }
 
