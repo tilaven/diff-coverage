@@ -51,6 +51,8 @@ Coverage reports can be in the Cobertura, Clover, JaCoCo or LCOV format. The for
 
 ## Options
 
+- <a id="config-file"></a>`--config-file <PATH>`: TOML file with [settings](#settings-file) (default: `diff-coverage.toml` in the current directory, if it exists)
+- <a id="no-config"></a>`--no-config`: do not read settings from `diff-coverage.toml`
 - <a id="diff-file"></a>`--diff-file <PATH>`: diff to analyze. Without it, git compares the working tree with `--compare-branch`, so committed, staged and unstaged changes count
 - <a id="compare-branch"></a>`--compare-branch <BRANCH>`: branch, tag or commit to compare with (default: `origin/main`)
 - <a id="diff-range-notation"></a>`--diff-range-notation <NOTATION>`: `...` compares with the last commit shared with the branch, `..` with its tip (default: `...`)
@@ -59,15 +61,41 @@ Coverage reports can be in the Cobertura, Clover, JaCoCo or LCOV format. The for
 - <a id="ignore-unstaged"></a>`--ignore-unstaged`: do not count unstaged changes
 - <a id="include-untracked"></a>`--include-untracked`: count all lines of files that git does not track yet
 - <a id="fail-under"></a>`--fail-under <PERCENT>`: minimum acceptable diff coverage
+- <a id="minimum-change"></a>`--minimum-change <LINES>`: ignore `--fail-under` when fewer changed lines than this have coverage information, so that one uncovered line does not fail a tiny change (default: 0, never ignore)
 - <a id="src-roots"></a>`--src-roots <DIRECTORY>`: source directories of the files in JaCoCo XML reports, relative to the current directory (repeatable or comma-separated). JaCoCo names only the package of a file, so without this option a file matches in any source directory
 - <a id="missing-coverage"></a>`--missing-coverage <MODE>`: how to handle files missing from coverage (uncovered or ignore, default: ignore)
+- <a id="branch-coverage"></a>`--branch-coverage`: count a line as uncovered when it ran but some of its branches did not. The report has to contain branches: `condition-coverage` in Cobertura, `truecount` and `falsecount` in Clover, `mb` in JaCoCo, `BRDA` in LCOV. With several reports, one in which all branches of the line ran is enough
 - <a id="skip-coverage-path"></a>`--skip-coverage-path <REGEX>`: regex of file paths to skip from uncovered line calculations (repeatable or comma-separated)
-- <a id="output"></a>`--output <FORMAT=PATH>`: output target(s), repeatable or comma‑separated Formats: cli, summary, github, gitlab, html, json, markdown (note: cli, summary and github don’t take a path). The json report has all files whose changed lines have coverage information in `files`, each with its `path`, `coverage_percent`, `covered_lines` and `uncovered_lines`
+- <a id="output"></a>`--output <FORMAT=PATH>`: output target(s), repeatable or comma‑separated Formats: cli, summary, github, gitlab, html, json, markdown (note: cli, summary and github don’t take a path)
+- <a id="json-all-files"></a>`--json-all-files`: only for `--output json=PATH`. List all files whose changed lines have coverage information in `files`, each with its `path`, `coverage_percent`, `covered_lines` and `uncovered_lines`
 - <a id="show-uncovered"></a>`--show-uncovered`: show the code of uncovered lines in the cli output (html and markdown always have it, html also colors the syntax of common languages). It is read from the files in the git repository or the current directory, so they have to be the version that the diff leads to
-- <a id="show-covered"></a>`--show-covered`: show the code of covered lines too in the html output, marked green
+- <a id="html-show-covered"></a>`--html-show-covered`: only for `--output html=PATH`. Show the code of covered lines too, marked green
 - <a id="annotation-level"></a>`--annotation-level <LEVEL>`: how GitHub shows the annotations of `--output github` (notice, warning or error, default: warning)
 - <a id="help"></a>`-h, --help`: show help
 - <a id="version"></a>`-V, --version`: show version
+
+## Settings file
+
+Options that are always the same can be in a file. `diff-coverage.toml` in the current directory is
+read automatically, `--config-file` reads another file instead. A setting has the name of its option
+without the `--`, and `coverage-paths` are the coverage files and directories:
+
+```toml
+coverage-paths = ["coverage/"]
+compare-branch = "origin/develop"
+fail-under = 80
+skip-coverage-path = ["^vendor/", "_generated\\.go$"]
+output = ["cli", "json=diff-cover.json"]
+show-uncovered = true
+```
+
+With this file, `diff-coverage` needs no arguments.
+
+- An option on the command line wins over the file. A list replaces the list from the file
+- `--diff-file` on the command line also turns off the git settings of the file, such as `compare-branch`, and the other way round
+- Paths are relative to the current directory, also with `--config-file`
+- Unknown settings are errors
+- The file can change what counts and where reports are written. To check code that you do not trust, use `--no-config`
 
 ## Performance highlights
 
@@ -107,7 +135,7 @@ cargo install diff-coverage
 The images do not contain git, so they always need `--diff-file`.
 
 ```bash
-docker run --rm -v "$PWD":/work -w /work tilaven/diff-coverage:<version>-alpine \
+docker run --rm -v "$PWD":/work -w /work tilaven/diff-coverage:<version>-alpine-3.20 \
   diff-coverage coverage.xml --diff-file diff.diff
 ```
 
