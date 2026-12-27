@@ -46,9 +46,10 @@ impl From<io::Error> for DiffParseError {
 pub type DiffParseResult<T> = Result<T, DiffParseError>;
 
 pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<ChangedFile>> {
-    let mut files: HashMap<String, Vec<u32>> = HashMap::new();
-    let mut order: Vec<String> = Vec::new();
-    let mut current_path: Option<String> = None;
+    let mut files: Vec<ChangedFile> = Vec::new();
+    // Where each path is in `files`, and where the file being read is.
+    let mut places: HashMap<String, usize> = HashMap::new();
+    let mut current: Option<usize> = None;
     // What the header of the file being read says about its old side (from
     // `--- `, else the start of `diff --git`), and its new name where a header
     // line gives it without a prefix.
@@ -72,21 +73,17 @@ pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<Chan
         let end = bytes
             .strip_suffix(b"\n")
             .map_or(&bytes[..], |line| line.strip_suffix(b"\r").unwrap_or(line));
-        // A diff quotes source files byte for byte, in whatever encoding they use.
-        let line = String::from_utf8_lossy(end);
-        // Some Windows tools put a byte order mark in front of the output.
-        let text = line.strip_prefix('\u{feff}').unwrap_or(&line);
-        blank = blank && text.trim().is_empty();
-        is_diff = is_diff || is_diff_line(text);
 
+        // Most lines are in hunks. They are read as bytes, because only the
+        // columns at their start matter.
         if new_left > 0 || old_left.iter().any(|&left| left > 0) {
             // "\ No newline at end of file"
-            if line.starts_with('\\') {
+            if end.starts_with(b"\\") {
                 continue;
             }
             // Each line starts with one column per old side. Trailing spaces,
             // and so whole columns, may have been stripped.
-            let columns = &line.as_bytes()[..line.len().min(old_left.len())];
+            let columns = &end[..end.len().min(old_left.len())];
             if columns.iter().all(|c| matches!(c, b' ' | b'+' | b'-')) {
                 let removed = columns.contains(&b'-');
                 for (parent, left) in old_left.iter_mut().enumerate() {
@@ -102,8 +99,8 @@ pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<Chan
                     // the others were changed by the commits of one side, and
                     // the combined diff shows just some of those.
                     if columns.len() == old_left.len() && columns.iter().all(|&c| c == b'+') {
-                        if let Some(lines) = current_path.as_ref().and_then(|p| files.get_mut(p)) {
-                            lines.push(new_line);
+                        if let Some(place) = current {
+                            files[place].changed_lines.push(new_line);
                         }
                     }
                     new_line = new_line.saturating_add(1);
@@ -114,6 +111,16 @@ pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<Chan
             // The hunk is shorter than its header says.
             old_left.clear();
             new_left = 0;
+        }
+
+        // A diff quotes source files byte for byte, in whatever encoding they use.
+        let line = String::from_utf8_lossy(end);
+        // Some Windows tools put a byte order mark in front of the output.
+        let text = line.strip_prefix('\u{feff}').unwrap_or(&line);
+        // Lines in hunks need no check: the `@@` before them has set `is_diff`.
+        if !is_diff {
+            blank = blank && text.trim().is_empty();
+            is_diff = is_diff_line(text);
         }
 
         if let Some(names) = text.strip_prefix("diff --git ") {
@@ -158,7 +165,7 @@ pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<Chan
             let old_name = old_name.take();
             let exact_name = exact_name.take();
             if path == "/dev/null" {
-                current_path = None;
+                current = None;
                 continue;
             }
 
@@ -170,26 +177,24 @@ pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<Chan
                 _ => strip_side_prefix(&path, old_name.as_deref()).to_string(),
             };
 
-            if !files.contains_key(&normalized) {
-                order.push(normalized.clone());
-                files.insert(normalized.clone(), Vec::new());
-            }
-            current_path = Some(normalized);
+            let place = *places.entry(normalized).or_insert_with_key(|path| {
+                files.push(ChangedFile {
+                    path: path.clone(),
+                    changed_lines: Vec::new(),
+                });
+                files.len() - 1
+            });
+            current = Some(place);
             continue;
         }
 
         if line.starts_with("@@") {
-            let Some(path) = current_path.as_ref() else {
+            if current.is_none() {
                 continue;
-            };
+            }
 
             (new_line, new_left) = parse_hunk_header(&line, &mut old_left)
                 .ok_or_else(|| DiffParseError::InvalidHunkHeader(line.to_string()))?;
-
-            if let Some(lines) = files.get_mut(path) {
-                lines.reserve(4);
-            }
-            continue;
         }
     }
 
@@ -197,24 +202,14 @@ pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<Chan
         return Err(DiffParseError::NotADiff);
     }
     // A merge without conflicts can print one, and `--fail-under` then passes.
-    if has_combined && files.values().all(Vec::is_empty) {
+    if has_combined && files.iter().all(|file| file.changed_lines.is_empty()) {
         eprintln!(
             "{} the combined diff of a merge has no line that is new against every parent, so nothing was measured (to measure what the merge brings in, use `git diff <base> <merge>`)",
             "Warning:".yellow().bold()
         );
     }
 
-    let mut changed_files = Vec::with_capacity(order.len());
-    for path in order {
-        if let Some(lines) = files.remove(&path) {
-            changed_files.push(ChangedFile {
-                path,
-                changed_lines: lines,
-            });
-        }
-    }
-
-    Ok(changed_files)
+    Ok(files)
 }
 
 /// True for a line that only diff output is expected to contain. `--- ` is left
@@ -781,6 +776,99 @@ new file mode 100644
         let results = parse_unified_diff(Cursor::new(diff)).expect("parse diff");
         assert_eq!(results[0].path, "a.py");
         assert_eq!(results[0].changed_lines, vec![2, 3]);
+    }
+
+    #[test]
+    fn hunk_ends_at_a_line_without_valid_columns() {
+        // The line after `+a` is not part of the hunk, so neither is `+b`.
+        for line in [
+            &b"\xef\xbb\xbf+x\n"[..], // a byte order mark
+            b"\xff+x\n",
+            b"\t+x\n",
+            b"\r\r\n", // only the last `\r` belongs to the line end
+        ] {
+            let diff = [b"+++ b/a.c\n@@ -1,9 +1,9 @@\n+a\n", line, b"+b\n"].concat();
+            let results = parse_unified_diff(Cursor::new(diff)).expect("parse diff");
+            assert_eq!(results[0].changed_lines, vec![1], "{line:?}");
+        }
+    }
+
+    #[test]
+    fn combined_hunk_checks_every_column() {
+        // In the second column an invalid byte ends the hunk, after it not.
+        let diff = b"+++ b/x\n@@@ -1,9 -1,9 +1,9 @@@\n++\xff\n+\n\\ \xff\n++b\n+\xff\n++c\n";
+        let results = parse_unified_diff(Cursor::new(diff)).expect("parse diff");
+        assert_eq!(results[0].changed_lines, vec![1, 3]);
+    }
+
+    #[test]
+    fn short_hunk_ends_at_header_after_byte_order_mark() {
+        let diff = "\
++++ b/a.c
+@@ -1,9 +1,9 @@
++a
+\u{feff}diff --git b/b.c b/b.c
+--- /dev/null
++++ b/b.c
+@@ -0,0 +1 @@
++b
+";
+        assert_eq!(
+            parse(diff),
+            [("a.c".into(), vec![1]), ("b/b.c".into(), vec![1])]
+        );
+    }
+
+    #[test]
+    fn repeated_file_keeps_its_first_place() {
+        // As in `git log -p`. Files without added lines are listed too, and the
+        // hunk of a deleted file does not count for the file before it.
+        let diff = "\
++++ b/a.c
+@@ -0,0 +5 @@
++a
++++ b/empty.c
++++ b/b.c
+@@ -0,0 +1 @@
++b
++++ b/a.c
+@@ -0,0 +2 @@
++a
++++ /dev/null
+@@ -0,0 +9 @@
++x
+";
+        assert_eq!(
+            parse(diff),
+            [
+                ("a.c".into(), vec![5, 2]),
+                ("empty.c".into(), vec![]),
+                ("b.c".into(), vec![1]),
+            ]
+        );
+    }
+
+    #[test]
+    fn invalid_hunk_header_is_shown_lossily() {
+        let diff = b"+++ b/x\n@@ -1 +\xff @@ \xe9\r\n";
+        let err = parse_unified_diff(Cursor::new(diff)).expect_err("invalid header");
+        assert_eq!(
+            err.to_string(),
+            "invalid hunk header: @@ -1 +\u{fffd} @@ \u{fffd}"
+        );
+    }
+
+    #[test]
+    fn only_unicode_white_space_counts_as_blank() {
+        let input = "\u{feff}\u{a0}\r\n\u{3000}\n\u{feff}\n";
+        assert!(parse(input).is_empty());
+        for input in [&b"\xef\xbb\xbf\xef\xbb\xbf\n"[..], b"\n\xa0\n"] {
+            let result = parse_unified_diff(Cursor::new(input));
+            assert!(
+                matches!(result, Err(DiffParseError::NotADiff)),
+                "{input:?}: {result:?}"
+            );
+        }
     }
 
     #[test]
