@@ -26,6 +26,8 @@ diff-coverage coverage.xml --diff-file diff.diff --output json=diff-cover.json -
 diff-coverage coverage.xml --diff-file diff.diff --skip-coverage-path '^pkg/mongodb'
 ```
 
+Coverage reports can be in the Cobertura, Clover or LCOV format. The format is recognized from the content of the file.
+
 ## Options
 
 - <a id="diff-file"></a>`--diff-file <PATH>`: diff to analyze

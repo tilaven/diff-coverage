@@ -108,9 +108,8 @@ fn reads_hidden_files_with_a_report_extension() {
 
 #[test]
 fn rejects_any_other_file_in_a_directory_that_is_not_a_report() {
-    let files: [(&str, &[u8]); 10] = [
+    let files: [(&str, &[u8]); 9] = [
         ("junit.xml", b"<testsuites></testsuites>"),
-        ("lcov.info", b"SF:src/foo.py\nDA:1,1\nend_of_record\n"),
         ("clover.out", b""),
         (
             "coverage.xml",

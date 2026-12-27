@@ -216,7 +216,7 @@ fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Lin
     }
 }
 
-fn normalize_coverage_path(path: &str) -> String {
+pub(super) fn normalize_coverage_path(path: &str) -> String {
     let path_obj = Path::new(path);
     if path_obj.is_absolute() {
         if let Some(cwd) = current_dir() {

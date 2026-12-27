@@ -1,5 +1,6 @@
 pub mod clover;
 pub mod cobertura;
+pub mod lcov;
 pub mod store;
 
 use std::io::{BufRead, BufReader, Read};
