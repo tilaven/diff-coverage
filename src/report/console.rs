@@ -3,7 +3,7 @@ use std::io::{BufWriter, Write};
 use owo_colors::OwoColorize;
 
 use super::snippets::{Snippet, SourceDirs};
-use super::{format_line_range, format_percent, line_ranges, CoverageReport, ReportGenerator};
+use super::{format_line_ranges, format_percent, CoverageReport, ReportGenerator};
 
 pub fn render_to<W: Write + ?Sized>(
     report: &CoverageReport,
@@ -36,11 +36,7 @@ pub fn render_to<W: Write + ?Sized>(
         writeln!(out)?;
         writeln!(out, "Uncovered files:")?;
         for file in &report.uncovered_files {
-            let percent = if file.changed_lines == 0 {
-                100.0
-            } else {
-                (file.covered_lines as f64 / file.changed_lines as f64) * 100.0
-            };
+            let percent = file.coverage_percent();
             let percent_text = format_percent(percent);
             let percent_display = if use_color {
                 colorize_percent(&percent_text, percent)
@@ -138,28 +134,10 @@ pub(crate) fn colorize_percent(text: &str, percent: f64) -> String {
     }
 }
 
-fn format_line_ranges(lines: &[u32]) -> String {
-    let ranges: Vec<String> = line_ranges(lines)
-        .into_iter()
-        .map(format_line_range)
-        .collect();
-    ranges.join(", ")
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{format_line_ranges, render_to};
+    use super::render_to;
     use crate::report::{CoverageReport, SkippedFile};
-
-    #[test]
-    fn formats_line_ranges() {
-        assert_eq!(format_line_ranges(&[]), "");
-        assert_eq!(format_line_ranges(&[u32::MAX]), "4294967295");
-        assert_eq!(format_line_ranges(&[1, 3, 5]), "1, 3, 5");
-        assert_eq!(format_line_ranges(&[1, 2, 5]), "1-2, 5");
-        assert_eq!(format_line_ranges(&[1, 2, 3, 5]), "1-3, 5");
-        assert_eq!(format_line_ranges(&[1, 3, 5, 6, 7, 8, 9]), "1, 3, 5-9");
-    }
 
     #[test]
     fn includes_skipped_paths() {
@@ -167,6 +145,7 @@ mod tests {
             total_changed: 1,
             total_covered: 1,
             uncovered_files: Vec::new(),
+            covered_files: Vec::new(),
             skipped_files: vec![SkippedFile {
                 path: "pkg/mongodb/client.go".to_string(),
                 pattern: "^pkg/mongodb".to_string(),

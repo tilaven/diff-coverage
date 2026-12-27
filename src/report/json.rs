@@ -61,6 +61,7 @@ mod tests {
                 covered_lines: 2,
                 changed_lines: 4,
             }],
+            covered_files: Vec::new(),
             skipped_files: Vec::new(),
         };
 

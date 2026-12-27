@@ -210,6 +210,7 @@ pub fn analyze_changed_coverage(
     skip_paths: &[Regex],
 ) -> Result<CoverageReport, store::CoverageLookupError> {
     let mut uncovered_files = Vec::new();
+    let mut covered_files = Vec::new();
     let mut skipped_files = Vec::new();
     let mut total_changed = 0usize;
     let mut total_covered = 0usize;
@@ -273,6 +274,8 @@ pub fn analyze_changed_coverage(
                 covered_lines: covered_count,
                 changed_lines: changed_count,
             });
+        } else if covered_count > 0 {
+            covered_files.push(normalized_path);
         }
     }
 
@@ -287,6 +290,7 @@ pub fn analyze_changed_coverage(
         total_changed,
         total_covered,
         uncovered_files,
+        covered_files,
         skipped_files,
     })
 }

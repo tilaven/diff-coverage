@@ -2,6 +2,7 @@ pub mod console;
 pub mod github;
 pub mod gitlab_code_quality;
 pub mod json;
+pub mod markdown;
 pub mod snippets;
 pub mod summary;
 
@@ -15,6 +16,7 @@ pub use console::CliReportGenerator;
 pub use github::GithubReportGenerator;
 pub use gitlab_code_quality::GitlabReportGenerator;
 pub use json::JsonReportGenerator;
+pub use markdown::MarkdownReportGenerator;
 pub use snippets::SourceDirs;
 pub use summary::SummaryReportGenerator;
 
@@ -23,6 +25,8 @@ pub struct CoverageReport {
     pub total_changed: usize,
     pub total_covered: usize,
     pub uncovered_files: Vec<UncoveredFile>,
+    /// Paths of the files whose measured changed lines are all covered.
+    pub covered_files: Vec<String>,
     pub skipped_files: Vec<SkippedFile>,
 }
 
@@ -42,11 +46,21 @@ pub struct SkippedFile {
 
 impl CoverageReport {
     pub fn coverage_percent(&self) -> f64 {
-        if self.total_changed == 0 {
-            100.0
-        } else {
-            (self.total_covered as f64 / self.total_changed as f64) * 100.0
-        }
+        percent_of(self.total_covered, self.total_changed)
+    }
+}
+
+impl UncoveredFile {
+    pub fn coverage_percent(&self) -> f64 {
+        percent_of(self.covered_lines, self.changed_lines)
+    }
+}
+
+fn percent_of(covered: usize, changed: usize) -> f64 {
+    if changed == 0 {
+        100.0
+    } else {
+        (covered as f64 / changed as f64) * 100.0
     }
 }
 
@@ -98,13 +112,31 @@ fn format_line_range((first, last): (u32, u32)) -> String {
     }
 }
 
+fn format_line_ranges(lines: &[u32]) -> String {
+    let ranges: Vec<String> = line_ranges(lines)
+        .into_iter()
+        .map(format_line_range)
+        .collect();
+    ranges.join(", ")
+}
+
 pub trait ReportGenerator {
     fn write_report(&self, report: &CoverageReport, out: &mut dyn Write) -> Result<(), String>;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{format_percent, format_threshold};
+    use super::{format_line_ranges, format_percent, format_threshold};
+
+    #[test]
+    fn formats_line_ranges() {
+        assert_eq!(format_line_ranges(&[]), "");
+        assert_eq!(format_line_ranges(&[u32::MAX]), "4294967295");
+        assert_eq!(format_line_ranges(&[1, 3, 5]), "1, 3, 5");
+        assert_eq!(format_line_ranges(&[1, 2, 5]), "1-2, 5");
+        assert_eq!(format_line_ranges(&[1, 2, 3, 5]), "1-3, 5");
+        assert_eq!(format_line_ranges(&[1, 3, 5, 6, 7, 8, 9]), "1, 3, 5-9");
+    }
 
     #[test]
     fn truncates_percentages() {

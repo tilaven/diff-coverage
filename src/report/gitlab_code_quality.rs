@@ -83,6 +83,7 @@ mod tests {
                 covered_lines: 0,
                 changed_lines: 2,
             }],
+            covered_files: Vec::new(),
             skipped_files: Vec::new(),
         };
 
@@ -145,6 +146,7 @@ mod tests {
             total_changed: 0,
             total_covered: 0,
             uncovered_files: Vec::new(),
+            covered_files: Vec::new(),
             skipped_files: Vec::new(),
         };
         let render = |report: &CoverageReport| {
