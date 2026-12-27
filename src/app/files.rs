@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use owo_colors::OwoColorize;
 
+use crate::cli::GitOptions;
 use crate::coverage::store::CoverageStore;
 use crate::coverage::CoverageParser;
 use crate::diff::types::ChangedFile;
@@ -35,6 +36,16 @@ pub(crate) fn load_diff_and_reports(
             .unwrap_or_else(|panic| resume_unwind(panic))?;
         Ok((changed, coverage?))
     })
+}
+
+/// Lets git make the diff, and reads the reports.
+pub(crate) fn load_changes_and_reports(
+    options: &GitOptions,
+    coverage_files: &[PathBuf],
+) -> Result<(Vec<ChangedFile>, CoverageStore), String> {
+    let changed = diff::repository::changed_files(options)
+        .map_err(|err| format!("Failed to get changes: {err}"))?;
+    Ok((changed, load_coverage_files(coverage_files)?))
 }
 
 /// Whether the diff is a large file. A pipe is not: what writes it may write a report next.

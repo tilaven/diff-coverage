@@ -10,7 +10,9 @@ use crate::diff::types::ChangedFile;
 use crate::util::io::PieceWriter;
 use crate::{cli, coverage};
 use error::AppError;
-use files::{collect_coverage_files, load_changed_files, load_diff_and_reports};
+use files::{
+    collect_coverage_files, load_changed_files, load_changes_and_reports, load_diff_and_reports,
+};
 use output::build_output_plan;
 use reporting::write_reports;
 use validation::{validate_fail_under, validate_output_requirements};
@@ -25,15 +27,18 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
 
     let coverage_files = collect_coverage_files(coverage_paths).map_err(AppError::usage)?;
 
-    validate_fail_under(fail_under, diff_file.as_ref(), &coverage_files)?;
+    validate_fail_under(fail_under, &coverage_files)?;
 
     let output_plan = build_output_plan(output_targets)?;
-    validate_output_requirements(&output_plan, diff_file.as_ref(), &coverage_files)?;
+    validate_output_requirements(&output_plan, &coverage_files)?;
 
     match (diff_file, coverage_files.is_empty()) {
-        (Some(diff_file), false) => {
-            let (changed, coverage) =
-                load_diff_and_reports(&diff_file, &coverage_files).map_err(AppError::usage)?;
+        (diff_file, false) => {
+            let (changed, coverage) = match diff_file {
+                Some(diff_file) => load_diff_and_reports(&diff_file, &coverage_files),
+                None => load_changes_and_reports(&options.git, &coverage_files),
+            }
+            .map_err(AppError::usage)?;
 
             let treat_missing_as_uncovered =
                 matches!(missing_coverage, cli::MissingCoverageMode::Uncovered);
@@ -59,9 +64,6 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
             // Fails the way `println!` does, which would write every line on its own.
             print_changed_files(&changed)
                 .unwrap_or_else(|err| panic!("failed printing to stdout: {err}"));
-        }
-        (None, false) => {
-            return Err(AppError::usage("coverage path(s) require --diff-file"));
         }
         (None, true) => {
             cli::print_help();
