@@ -9,7 +9,7 @@ use owo_colors::OwoColorize;
 
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
-    if args.len() == 1 {
+    if args.len() == 1 && cli::default_config_file().is_none() {
         cli::print_help();
         return;
     }
