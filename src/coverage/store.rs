@@ -28,12 +28,24 @@ pub struct FileCoverage {
     /// Bitmaps of 64 lines each, keyed by `line / 64`: a line takes the same
     /// bit however many records or reports repeat it.
     blocks: BTreeMap<u32, LineBlock>,
+    /// The key and the lines of the block recorded last, not in `blocks` until
+    /// another block is recorded. Reports list most lines in rising order, so
+    /// most lines need no search in `blocks`, which may hold older lines of this
+    /// block.
+    last_block: (u32, LineBlock),
 }
 
 #[derive(Default, Clone, Copy, Debug)]
 struct LineBlock {
     measured: u64,
     covered: u64,
+}
+
+impl LineBlock {
+    fn add(&mut self, other: Self) {
+        self.measured |= other.measured;
+        self.covered |= other.covered;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,12 +173,28 @@ impl CoverageSink for CoverageStore {
 
 impl FileCoverage {
     pub fn record_line(&mut self, line: u32, hits: u32) {
-        let block = self.blocks.entry(line / 64).or_default();
         let bit = 1 << (line % 64);
-        block.measured |= bit;
-        if hits > 0 {
-            block.covered |= bit;
+        let covered = if hits > 0 { bit } else { 0 };
+        self.add_block(
+            line / 64,
+            LineBlock {
+                measured: bit,
+                covered,
+            },
+        );
+    }
+
+    fn add_block(&mut self, key: u32, block: LineBlock) {
+        let (last_key, last) = self.last_block;
+        if key == last_key {
+            self.last_block.1.add(block);
+            return;
         }
+        // Nothing is measured before the first line.
+        if last.measured != 0 {
+            self.blocks.entry(last_key).or_default().add(last);
+        }
+        self.last_block = (key, block);
     }
 
     pub fn is_measured(&self, line: u32) -> bool {
@@ -178,15 +206,21 @@ impl FileCoverage {
     }
 
     fn block(&self, line: u32) -> LineBlock {
-        self.blocks.get(&(line / 64)).copied().unwrap_or_default()
+        let key = line / 64;
+        let mut block = self.blocks.get(&key).copied().unwrap_or_default();
+        let (last_key, last) = self.last_block;
+        if key == last_key {
+            block.add(last);
+        }
+        block
     }
 
     fn merge(&mut self, other: &Self) {
-        for (&key, other) in &other.blocks {
-            let block = self.blocks.entry(key).or_default();
-            block.measured |= other.measured;
-            block.covered |= other.covered;
+        for (&key, &block) in &other.blocks {
+            self.add_block(key, block);
         }
+        let (last_key, last) = other.last_block;
+        self.add_block(last_key, last);
     }
 
     #[cfg(test)]
@@ -201,7 +235,10 @@ impl FileCoverage {
 
     #[cfg(test)]
     fn lines_where(&self, bits: fn(&LineBlock) -> u64) -> Vec<u32> {
-        self.blocks
+        let mut blocks = self.blocks.clone();
+        let (last_key, last) = self.last_block;
+        blocks.entry(last_key).or_default().add(last);
+        blocks
             .iter()
             .flat_map(|(&key, block)| {
                 let bits = bits(block);
@@ -527,7 +564,7 @@ mod tests {
         }
 
         let coverage = store.get("src/foo.rs").expect("coverage");
-        assert_eq!(coverage.blocks.len(), 1);
+        assert!(coverage.blocks.is_empty());
         assert_eq!(coverage.measured_lines(), vec![2, 3, 4]);
         assert_eq!(coverage.covered_lines(), vec![2, 4]);
     }
@@ -547,5 +584,69 @@ mod tests {
             assert!(!coverage.is_measured(line), "{line}");
             assert!(!coverage.is_covered(line), "{line}");
         }
+    }
+
+    #[test]
+    fn any_order_of_lines_gives_the_same_coverage() {
+        let lines: Vec<u32> = (0..2000).step_by(3).collect();
+        let descending: Vec<u32> = lines.iter().rev().copied().collect();
+        // Every line is in another block than the one before it.
+        let jumping: Vec<u32> = (0..lines.len())
+            .map(|index| lines[index * 100 % lines.len()])
+            .collect();
+        let repeated = [&lines[..], &descending, &jumping].concat();
+
+        for order in [&lines, &descending, &jumping, &repeated] {
+            let mut store = CoverageStore::default();
+            for &line in order {
+                store.on_line("a.rs", line, line % 2);
+            }
+
+            let coverage = store.get("a.rs").expect("coverage");
+            assert_eq!(coverage.measured_lines(), lines);
+            assert!(coverage.blocks.len() <= 2000 / 64 + 1);
+            for line in 0..2100 {
+                let measured = line < 2000 && line % 3 == 0;
+                assert_eq!(coverage.is_measured(line), measured, "{line}");
+                assert_eq!(coverage.is_covered(line), measured && line % 2 == 1);
+            }
+        }
+    }
+
+    #[test]
+    fn returning_to_a_block_keeps_its_older_lines() {
+        let mut store = CoverageStore::default();
+        for (line, hits) in [(1, 1), (2, 0), (100, 1), (3, 1), (2, 1), (1, 0)] {
+            store.on_line("a.rs", line, hits);
+        }
+
+        let coverage = store.get("a.rs").expect("coverage");
+        assert_eq!(coverage.measured_lines(), [1, 2, 3, 100]);
+        for line in [1, 2, 3, 100] {
+            assert!(coverage.is_covered(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn merging_keeps_the_last_blocks_of_every_file() {
+        let mut store = CoverageStore::default();
+        for (path, line, hits) in [
+            ("a/x.rs", 1, 1),
+            ("a/x.rs", 300, 0),
+            ("b/x.rs", 300, 1),
+            ("b/x.rs", 2, 0),
+            ("c/x.rs", 70, 1),
+        ] {
+            store.on_line(path, line, hits);
+        }
+        // Without any line.
+        store.on_file("d/x.rs");
+
+        let merged = store
+            .file_coverage("x.rs")
+            .expect("lookup")
+            .expect("merged coverage");
+        assert_eq!(merged.measured_lines(), [1, 2, 70, 300]);
+        assert_eq!(merged.covered_lines(), [1, 70, 300]);
     }
 }

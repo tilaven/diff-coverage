@@ -4,8 +4,6 @@ pub mod store;
 
 use std::io::{BufRead, BufReader, Read};
 
-use std::collections::BTreeSet;
-
 use crate::diff::types::ChangedFile;
 use crate::report::{CoverageReport, SkippedFile, UncoveredFile};
 use crate::util::path::normalize_path;
@@ -154,8 +152,7 @@ pub fn analyze_changed_coverage(
 
     for changed_file in changed_files {
         let normalized_path = normalize_path(&changed_file.path);
-        let unique_lines: BTreeSet<u32> = changed_file.changed_lines.iter().copied().collect();
-        if unique_lines.is_empty() {
+        if changed_file.changed_lines.is_empty() {
             continue;
         }
         if let Some(matched) = skip_paths
@@ -175,6 +172,9 @@ pub fn analyze_changed_coverage(
         } else {
             unmatched_example.get_or_insert_with(|| normalized_path.clone());
         }
+        let mut unique_lines = changed_file.changed_lines.clone();
+        unique_lines.sort_unstable();
+        unique_lines.dedup();
         let mut uncovered_lines = Vec::new();
         let mut covered_count = 0usize;
         let mut changed_count = 0usize;
@@ -195,7 +195,7 @@ pub fn analyze_changed_coverage(
             total_changed += changed_count;
             total_covered += covered_count;
         } else if treat_missing_as_uncovered {
-            uncovered_lines.extend(unique_lines.into_iter());
+            uncovered_lines = unique_lines;
             changed_count = uncovered_lines.len();
             total_changed += changed_count;
         }
@@ -324,6 +324,28 @@ mod tests {
         let uncovered = &report.uncovered_files[0];
         assert_eq!(uncovered.path, "src/foo.rs");
         assert_eq!(uncovered.uncovered_lines, vec![2]);
+    }
+
+    #[test]
+    fn reports_unordered_changed_lines_once_and_in_order() {
+        let changed_files = vec![ChangedFile {
+            path: "src/foo.rs".to_string(),
+            changed_lines: vec![90, 2, 90, 1, 70, 2],
+        }];
+        let mut store = CoverageStore::default();
+        for (line, hits) in [(1, 0), (2, 1), (70, 0), (90, 0)] {
+            store.on_line("src/foo.rs", line, hits);
+        }
+
+        for (store, expected) in [
+            (store, vec![1, 70, 90]),
+            (CoverageStore::default(), vec![1, 2, 70, 90]),
+        ] {
+            let report =
+                analyze_changed_coverage(&changed_files, &store, true, &[]).expect("report");
+            assert_eq!(report.total_changed, 4);
+            assert_eq!(report.uncovered_files[0].uncovered_lines, expected);
+        }
     }
 
     #[test]
