@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, BufRead};
 
+use memchr::memchr;
 use owo_colors::OwoColorize;
 
 use super::types::ChangedFile;
@@ -45,7 +46,49 @@ impl From<io::Error> for DiffParseError {
 
 pub type DiffParseResult<T> = Result<T, DiffParseError>;
 
-pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<ChangedFile>> {
+/// Reads lines without copying them out of the buffer of the reader.
+struct Lines<R> {
+    reader: R,
+    /// Length of the last line, if it is still in the buffer of the reader.
+    used: usize,
+    /// The last line, if it did not fit in that buffer.
+    long: Vec<u8>,
+}
+
+impl<R: BufRead> Lines<R> {
+    fn new(reader: R) -> Self {
+        Lines {
+            reader,
+            used: 0,
+            long: Vec::new(),
+        }
+    }
+
+    /// The next line with its line end, or `None` at the end of the input.
+    fn next(&mut self) -> io::Result<Option<&[u8]>> {
+        self.reader.consume(self.used);
+        self.used = 0;
+
+        let newline = match self.reader.fill_buf() {
+            Ok([]) => return Ok(None),
+            Ok(buffer) => memchr(b'\n', buffer),
+            // `read_until` tries again.
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => None,
+            Err(err) => return Err(err),
+        };
+        if let Some(newline) = newline {
+            self.used = newline + 1;
+            // Not a new read: the buffer still has the line.
+            return Ok(Some(&self.reader.fill_buf()?[..=newline]));
+        }
+
+        self.long.clear();
+        let length = self.reader.read_until(b'\n', &mut self.long)?;
+        Ok((length > 0).then_some(&self.long[..]))
+    }
+}
+
+pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedFile>> {
     let mut files: Vec<ChangedFile> = Vec::new();
     // Where each path is in `files`, and where the file being read is.
     let mut places: HashMap<String, usize> = HashMap::new();
@@ -63,16 +106,12 @@ pub fn parse_unified_diff<R: BufRead>(mut reader: R) -> DiffParseResult<Vec<Chan
     let mut new_left: u32 = 0;
     let mut blank = true;
     let mut is_diff = false;
-    let mut bytes = Vec::new();
+    let mut lines = Lines::new(reader);
 
-    loop {
-        bytes.clear();
-        if reader.read_until(b'\n', &mut bytes)? == 0 {
-            break;
-        }
+    while let Some(bytes) = lines.next()? {
         let end = bytes
             .strip_suffix(b"\n")
-            .map_or(&bytes[..], |line| line.strip_suffix(b"\r").unwrap_or(line));
+            .map_or(bytes, |line| line.strip_suffix(b"\r").unwrap_or(line));
 
         // Most lines are in hunks. They are read as bytes, because only the
         // columns at their start matter.
@@ -315,7 +354,7 @@ fn unquote(quoted: &str) -> Option<String> {
 fn parse_hunk_header(line: &str, old_counts: &mut Vec<u32>) -> Option<(u32, u32)> {
     let ats = line.bytes().take_while(|&byte| byte == b'@').count();
     let body = line[ats..].strip_prefix(' ')?;
-    let body = body.split(" @@").next()?;
+    // The closing `@@` needs no check: it does not parse as a range.
     let mut parts = body.split_whitespace();
     old_counts.clear();
     for _ in 1..ats {
@@ -345,7 +384,7 @@ fn parse_range(part: &str, prefix: char) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::{parse_unified_diff, DiffParseError};
-    use std::io::Cursor;
+    use std::io::{self, BufReader, Cursor, Read};
 
     #[test]
     fn parses_added_lines_from_diff() {
@@ -930,6 +969,70 @@ new file mode 100644
                 files.iter().all(|file| file.changed_lines.is_empty()),
                 "{input:?}"
             );
+        }
+    }
+
+    /// Gives the input in small pieces, with an interrupted read before each,
+    /// and fails at the end if `fails` is set.
+    struct SlowReader<'a> {
+        input: &'a [u8],
+        piece: usize,
+        interrupted: bool,
+        fails: bool,
+    }
+
+    impl Read for SlowReader<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.interrupted = !self.interrupted;
+            if self.interrupted {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if self.input.is_empty() && self.fails {
+                return Err(io::Error::other("disk gone"));
+            }
+            let piece = self.piece.min(buffer.len());
+            self.input.read(&mut buffer[..piece])
+        }
+    }
+
+    #[test]
+    fn lines_may_span_reads() {
+        let diff = b"+++ b/a.c\r\n@@ -1 +1,4 @@ f\n a\r\n+b\n\n+a longer line\r\n+++ b/b.c\n@@ -0,0 +7 @@\n+x";
+        for piece in 1..=diff.len() {
+            for fails in [false, true] {
+                let reader = SlowReader {
+                    input: diff,
+                    piece,
+                    interrupted: false,
+                    fails,
+                };
+                let result = parse_unified_diff(BufReader::with_capacity(16, reader));
+                if fails {
+                    let message = result.expect_err("read error").to_string();
+                    assert_eq!(message, "io error while reading diff: disk gone");
+                    continue;
+                }
+                let files = result.expect("parse diff");
+                assert_eq!(files.len(), 2, "{piece}");
+                assert_eq!(files[0].changed_lines, vec![2, 4], "{piece}");
+                assert_eq!(files[1].changed_lines, vec![7], "{piece}");
+            }
+        }
+    }
+
+    #[test]
+    fn hunk_header_ranges_must_come_before_the_closing_ats() {
+        for (header, valid) in [
+            ("@@ -1 @@ +1 @@", false),
+            ("@@ @@ -1 +1 @@", false),
+            ("@@@ -1 -1 @@@ +1", false),
+            ("@@ -1 +1@@", false),
+            ("@@ -1 +1", true),
+            ("@@  -1\t+1\u{a0}@@", true),
+        ] {
+            let diff = format!("+++ b/x\n{header}\n");
+            let result = parse_unified_diff(Cursor::new(diff));
+            assert_eq!(result.is_ok(), valid, "{header:?}: {result:?}");
         }
     }
 }
