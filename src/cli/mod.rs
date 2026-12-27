@@ -220,6 +220,8 @@ pub struct CliOptions {
     pub outputs: Vec<OutputTarget>,
     #[arg(long, help = "Show the code of uncovered lines in the cli output")]
     pub show_uncovered: bool,
+    #[arg(long, help = "Show the code of covered lines too in the html output")]
+    pub show_covered: bool,
     #[arg(
         long,
         value_name = "LEVEL",
@@ -641,6 +643,14 @@ mod tests {
         assert_eq!(skip_patterns("a,"), ["a"]);
         assert_eq!(skip_patterns(",a,,b"), ["a", "b"]);
         assert!(skip_patterns(",").is_empty());
+    }
+
+    #[test]
+    fn parses_show_covered() {
+        let parse = |args: &[&str]| super::parse_args(args.iter().map(OsString::from));
+        assert!(!parse(&["bin", "cov.xml"]).expect("parse").show_covered);
+        let options = parse(&["bin", "cov.xml", "--show-covered"]).expect("parse");
+        assert!(options.show_covered);
     }
 
     #[test]

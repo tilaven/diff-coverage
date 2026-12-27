@@ -65,6 +65,7 @@ Coverage reports can be in the Cobertura, Clover, JaCoCo or LCOV format. The for
 - <a id="skip-coverage-path"></a>`--skip-coverage-path <REGEX>`: regex of file paths to skip from uncovered line calculations (repeatable or comma-separated)
 - <a id="output"></a>`--output <FORMAT=PATH>`: output target(s), repeatable or comma‑separated Formats: cli, summary, github, gitlab, html, json, markdown (note: cli, summary and github don’t take a path). The json report has all files whose changed lines have coverage information in `files`, each with its `path`, `coverage_percent`, `covered_lines` and `uncovered_lines`
 - <a id="show-uncovered"></a>`--show-uncovered`: show the code of uncovered lines in the cli output (html and markdown always have it). It is read from the files in the git repository or the current directory, so they have to be the version that the diff leads to
+- <a id="show-covered"></a>`--show-covered`: show the code of covered lines too in the html output, marked green
 - <a id="annotation-level"></a>`--annotation-level <LEVEL>`: how GitHub shows the annotations of `--output github` (notice, warning or error, default: warning)
 - <a id="help"></a>`-h, --help`: show help
 - <a id="version"></a>`-V, --version`: show version

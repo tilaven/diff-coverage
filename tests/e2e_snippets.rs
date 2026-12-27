@@ -131,3 +131,23 @@ fn html_report_has_the_escaped_code() {
     assert!(report.contains("x2 = &quot;&lt;`2`&gt;&quot;"), "{report}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn html_report_marks_covered_lines_when_asked() {
+    let dir = repository("covered");
+    let path = dir.join("report.html");
+    let target = format!("html={}", path.display());
+    let covered_lines = |args: &[&str]| {
+        run(&dir, &dir, args);
+        let report = std::fs::read_to_string(&path).expect("read report");
+        assert_eq!(report.matches("\"line uncovered\"").count(), 2, "{report}");
+        report.matches("\"line covered\"").count()
+    };
+
+    assert_eq!(covered_lines(&["--output", &target]), 0);
+    assert_eq!(covered_lines(&["--output", &target, "--show-covered"]), 1);
+    // The JSON report needs the covered lines too, but the page has to stay the same.
+    let json = format!("json={}", dir.join("report.json").display());
+    assert_eq!(covered_lines(&["--output", &target, "--output", &json]), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
