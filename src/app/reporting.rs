@@ -2,6 +2,7 @@ use std::io::IsTerminal;
 use std::path::Path;
 
 use crate::report::ReportGenerator;
+use crate::util::messages;
 use crate::{cli, report};
 
 use super::error::AppError;
@@ -29,7 +30,7 @@ pub(crate) fn write_reports(
                         "Failed to write CLI report: {err}"
                     )));
                 }
-                eprintln!("Success: CLI report generated.");
+                messages::notice("Success: CLI report generated.");
             }
             cli::OutputFormat::Summary => {
                 let mut stdout = std::io::stdout();
@@ -40,7 +41,7 @@ pub(crate) fn write_reports(
                         "Failed to write summary report: {err}"
                     )));
                 }
-                eprintln!("Success: summary report generated.");
+                messages::notice("Success: summary report generated.");
             }
             cli::OutputFormat::Github => {
                 let generator = report::GithubReportGenerator {
@@ -51,7 +52,7 @@ pub(crate) fn write_reports(
                     .map_err(|err| {
                         AppError::usage(format!("Failed to write GitHub annotations: {err}"))
                     })?;
-                eprintln!("Success: GitHub annotations generated.");
+                messages::notice("Success: GitHub annotations generated.");
             }
             cli::OutputFormat::Gitlab => {
                 let path = output_plan
@@ -60,7 +61,10 @@ pub(crate) fn write_reports(
                 let generator = report::GitlabReportGenerator;
                 write_report_to_path(&generator, report, path, "GitLab code quality")
                     .map_err(AppError::usage)?;
-                eprintln!("Success: GitLab report written to {}.", path.display());
+                messages::notice(format_args!(
+                    "Success: GitLab report written to {}.",
+                    path.display()
+                ));
             }
             cli::OutputFormat::Html => {
                 let path = output_plan
@@ -71,7 +75,10 @@ pub(crate) fn write_reports(
                     show_covered,
                 };
                 write_report_to_path(&generator, report, path, "HTML").map_err(AppError::usage)?;
-                eprintln!("Success: HTML report written to {}.", path.display());
+                messages::notice(format_args!(
+                    "Success: HTML report written to {}.",
+                    path.display()
+                ));
             }
             cli::OutputFormat::Json => {
                 let path = output_plan
@@ -79,7 +86,10 @@ pub(crate) fn write_reports(
                     .expect("json output path present");
                 let generator = report::JsonReportGenerator;
                 write_report_to_path(&generator, report, path, "JSON").map_err(AppError::usage)?;
-                eprintln!("Success: JSON report written to {}.", path.display());
+                messages::notice(format_args!(
+                    "Success: JSON report written to {}.",
+                    path.display()
+                ));
             }
             cli::OutputFormat::Markdown => {
                 let path = output_plan
@@ -88,7 +98,10 @@ pub(crate) fn write_reports(
                 let generator = report::MarkdownReportGenerator { sources: &sources };
                 write_report_to_path(&generator, report, path, "Markdown")
                     .map_err(AppError::usage)?;
-                eprintln!("Success: Markdown report written to {}.", path.display());
+                messages::notice(format_args!(
+                    "Success: Markdown report written to {}.",
+                    path.display()
+                ));
             }
         }
     }

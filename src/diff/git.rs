@@ -4,9 +4,9 @@ use std::fmt;
 use std::io::{self, BufRead};
 
 use memchr::memchr;
-use owo_colors::OwoColorize;
 
 use super::types::ChangedFile;
+use crate::util::messages;
 
 #[derive(Debug)]
 pub enum DiffParseError {
@@ -287,9 +287,8 @@ pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedF
     }
     // A merge without conflicts can print one, and `--fail-under` then passes.
     if has_combined && files.iter().all(|file| file.changed_lines.is_empty()) {
-        eprintln!(
-            "{} the combined diff of a merge has no line that is new against every parent, so nothing was measured (to measure what the merge brings in, use `git diff <base> <merge>`)",
-            "Warning:".yellow().bold()
+        messages::warning(
+            "the combined diff of a merge has no line that is new against every parent, so nothing was measured (to measure what the merge brings in, use `git diff <base> <merge>`)",
         );
     }
 

@@ -9,6 +9,7 @@ use std::io::Write;
 use crate::coverage::Parsers;
 use crate::diff::types::ChangedFile;
 use crate::util::io::PieceWriter;
+use crate::util::messages::{self, Level};
 use crate::{cli, coverage};
 use error::AppError;
 use files::{
@@ -19,6 +20,15 @@ use reporting::write_reports;
 use validation::{validate_fail_under, validate_output_requirements};
 
 pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
+    messages::set_level(match (options.quiet, options.verbose) {
+        (true, _) => Level::Quiet,
+        (_, true) => Level::Verbose,
+        _ => Level::Normal,
+    });
+    if let Some(path) = &options.settings_file {
+        messages::detail(format_args!("Using settings from {}.", path.display()));
+    }
+
     let diff_file = options.diff_file;
     let coverage_paths = options.coverage_paths;
     let fail_under = options.fail_under;
@@ -70,10 +80,10 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
                     if report.total_changed >= options.minimum_change {
                         return Err(error);
                     }
-                    eprintln!(
+                    messages::notice(format_args!(
                         "{}, but this passes: measured changed lines are {}, fewer than --minimum-change {}.",
                         error.message, report.total_changed, options.minimum_change
-                    );
+                    ));
                 }
             }
         }

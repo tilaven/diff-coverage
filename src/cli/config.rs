@@ -27,7 +27,6 @@ pub fn with_config_file(
 ) -> Result<Command, String> {
     let text = std::fs::read_to_string(path)
         .map_err(|err| format!("Failed to read settings file {}: {err}", path.display()))?;
-    eprintln!("Using settings from {}.", path.display());
     with_settings(command, matches, &text).map_err(|err| config_error(path, &err))
 }
 

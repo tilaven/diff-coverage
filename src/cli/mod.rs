@@ -250,6 +250,22 @@ pub struct CliOptions {
         help = "How GitHub shows the annotations of --output github"
     )]
     pub annotation_level: AnnotationLevel,
+    #[arg(
+        short,
+        long,
+        help = "Show only the report and errors, no other messages"
+    )]
+    pub quiet: bool,
+    #[arg(
+        short,
+        long,
+        conflicts_with = "quiet",
+        help = "Also show the settings file, the loaded reports and the files missing from them"
+    )]
+    pub verbose: bool,
+    /// The settings file that was read.
+    #[arg(skip)]
+    pub settings_file: Option<PathBuf>,
 }
 
 /// The regexes given to one `--skip-coverage-path` occurrence.
@@ -374,11 +390,12 @@ where
         }
     };
 
-    if let Some(path) = config_file(&matches) {
+    let settings_file = config_file(&matches);
+    if let Some(path) = &settings_file {
         // The command line alone is valid, so an error now is in the file.
-        matches = config::with_config_file(command(), &matches, &path)?
+        matches = config::with_config_file(command(), &matches, path)?
             .try_get_matches_from(&args)
-            .map_err(|err| config::config_error(&path, &err.to_string()))?;
+            .map_err(|err| config::config_error(path, &err.to_string()))?;
     }
 
     let mut options = CliOptions::from_arg_matches(&matches).map_err(|err| err.to_string())?;
@@ -386,6 +403,7 @@ where
         .into_iter()
         .flat_map(|list| list.0)
         .collect();
+    options.settings_file = settings_file;
     Ok(options)
 }
 
@@ -408,6 +426,22 @@ mod tests {
     use std::ffi::OsString;
 
     use super::{parse_args, DiffRange, MissingCoverageMode, OutputFormat};
+
+    #[test]
+    fn parses_quiet_and_verbose() {
+        let parse = |arg: &str| super::parse_args(["bin", "a.xml", arg].map(OsString::from));
+        for (arg, expected) in [
+            ("b.xml", (false, false)),
+            ("-q", (true, false)),
+            ("--quiet", (true, false)),
+            ("-v", (false, true)),
+            ("--verbose", (false, true)),
+        ] {
+            let options = parse(arg).expect("parse");
+            assert_eq!((options.quiet, options.verbose), expected, "{arg}");
+        }
+        assert!(parse("-qv").expect_err("both").contains("cannot be used"));
+    }
 
     #[test]
     fn parses_diff_file_flag() {

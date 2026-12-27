@@ -56,11 +56,15 @@ fn e2e_config_default_file_needs_no_arguments() {
         &format!("{INPUTS}fail-under = 80\noutput = [\"summary\", \"json=out.json\"]"),
     );
 
-    let output = dir.run(&[]);
+    let output = dir.run(&["-v"]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(stderr(&output).contains("Using settings from diff-coverage.toml."));
     assert!(stderr(&output).contains("below --fail-under 80"));
     assert!(dir.0.join("out.json").is_file());
+
+    let output = dir.run(&[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(!stderr(&output).contains("Using settings"));
 
     let output = dir.run(&["--fail-under", "50"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -93,7 +97,7 @@ fn e2e_config_file_option_replaces_the_default_file() {
     dir.write("diff-coverage.toml", "not TOML");
     dir.write("other.toml", INPUTS);
 
-    let output = dir.run(&["--config-file", "other.toml"]);
+    let output = dir.run(&["--config-file", "other.toml", "-v"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(stderr(&output).contains("Using settings from other.toml."));
 

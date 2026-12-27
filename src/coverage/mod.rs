@@ -9,8 +9,8 @@ use std::path::PathBuf;
 
 use crate::diff::types::ChangedFile;
 use crate::report::{CoverageReport, CoveredFile, SkippedFile, UncoveredFile};
+use crate::util::messages;
 use crate::util::path::normalize_path;
-use owo_colors::OwoColorize;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use regex::Regex;
@@ -272,6 +272,14 @@ pub fn analyze_changed_coverage(
         if file_coverage.is_some() {
             any_matched = true;
         } else {
+            messages::detail(format_args!(
+                "Not in any coverage report: {normalized_path} ({}).",
+                if treat_missing_as_uncovered {
+                    "its changed lines count as uncovered"
+                } else {
+                    "ignored, see --missing-coverage"
+                }
+            ));
             unmatched_example.get_or_insert_with(|| normalized_path.clone());
         }
         let mut unique_lines = changed_file.changed_lines.clone();
@@ -323,10 +331,9 @@ pub fn analyze_changed_coverage(
     }
 
     if let Some(path) = unmatched_example.filter(|_| !any_matched) {
-        eprintln!(
-            "{} no changed file has an entry in the coverage reports (e.g. '{path}'), check that diff and report paths match",
-            "Warning:".yellow().bold()
-        );
+        messages::warning(format_args!(
+            "no changed file has an entry in the coverage reports (e.g. '{path}'), check that diff and report paths match"
+        ));
     }
 
     Ok(CoverageReport {

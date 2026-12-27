@@ -3,8 +3,7 @@ use std::io::{ErrorKind, Seek, SeekFrom};
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-use owo_colors::OwoColorize;
+use std::sync::OnceLock;
 
 use crate::cli::GitOptions;
 use crate::coverage::store::CoverageStore;
@@ -12,6 +11,7 @@ use crate::coverage::{CoverageParser, Parsers};
 use crate::diff;
 use crate::diff::types::ChangedFile;
 use crate::util::io::BUFFER_SIZE;
+use crate::util::messages;
 
 /// Reads the diff and the reports, at the same time if the diff is large.
 pub(crate) fn load_diff_and_reports(
@@ -115,6 +115,8 @@ fn read_with_threads(
     parsers: &Parsers,
 ) -> Result<CoverageStore, String> {
     let next = AtomicUsize::new(0);
+    // The format of every file that was read, for the messages of --verbose.
+    let formats: Vec<OnceLock<&str>> = files.iter().map(|_| OnceLock::new()).collect();
     // Reads files until none is left. An error comes with the index of its file.
     let read_files = || {
         let mut store = CoverageStore::default();
@@ -123,10 +125,13 @@ fn read_with_threads(
             let Some(file) = files.get(index) else {
                 return Ok(store);
             };
-            if let Err(message) = load_coverage_file(file, parsers, &mut store) {
-                // No thread has to start another file.
-                next.store(files.len(), Ordering::Relaxed);
-                return Err((index, message));
+            match load_coverage_file(file, parsers, &mut store) {
+                Ok(format) => formats[index].set(format).expect("read once"),
+                Err(message) => {
+                    // No thread has to start another file.
+                    next.store(files.len(), Ordering::Relaxed);
+                    return Err((index, message));
+                }
             }
         }
     };
@@ -146,6 +151,15 @@ fn read_with_threads(
         }
         results
     });
+
+    // Up to the first broken file, if there is one.
+    for (file, format) in files.iter().zip(&formats) {
+        let Some(format) = format.get() else { break };
+        messages::detail(format_args!(
+            "Loaded coverage report {} ({format}).",
+            file.display()
+        ));
+    }
 
     let mut merged = CoverageStore::default();
     let mut first_error: Option<(usize, String)> = None;
@@ -168,25 +182,26 @@ fn read_with_threads(
     }
 }
 
+/// Returns the name of the format.
 fn load_coverage_file(
     path: &Path,
     parsers: &Parsers,
     store: &mut CoverageStore,
-) -> Result<(), String> {
+) -> Result<&'static str, String> {
     if try_parse_coverage(&parsers.cobertura, path, store)? {
-        return Ok(());
+        return Ok("Cobertura");
     }
 
     if try_parse_coverage(&parsers.jacoco, path, store)? {
-        return Ok(());
+        return Ok("JaCoCo");
     }
 
     if try_parse_coverage(&parsers.clover, path, store)? {
-        return Ok(());
+        return Ok("Clover");
     }
 
     if try_parse_coverage(&parsers.lcov, path, store)? {
-        return Ok(());
+        return Ok("LCOV");
     }
 
     Err(format!(
@@ -301,11 +316,10 @@ fn list_files_recursive(
                 // Such a link cannot lead to a report.
                 Err(err) if err.kind() == ErrorKind::NotFound || links_to_itself(&entry_path) => {
                     if !is_ignored(&entry_path) {
-                        eprintln!(
-                            "{} skipping {}: cannot follow symlink: {err}",
-                            "Warning:".yellow().bold(),
+                        messages::warning(format_args!(
+                            "skipping {}: cannot follow symlink: {err}",
                             entry_path.display()
-                        );
+                        ));
                     }
                     continue;
                 }
