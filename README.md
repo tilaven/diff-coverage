@@ -31,9 +31,12 @@ diff-coverage coverage.xml --diff-file diff.diff --output json=diff-cover.json -
 
 # Skip external packages from uncovered line calculations (regex supported)
 diff-coverage coverage.xml --diff-file diff.diff --skip-coverage-path '^pkg/mongodb'
+
+# JaCoCo report of several modules that have files with the same package and name
+diff-coverage jacoco.xml --diff-file diff.diff --src-roots app/src/main/java,lib/src/main/java
 ```
 
-Coverage reports can be in the Cobertura, Clover or LCOV format. The format is recognized from the content of the file.
+Coverage reports can be in the Cobertura, Clover, JaCoCo or LCOV format. The format is recognized from the content of the file.
 
 ## Options
 
@@ -45,6 +48,7 @@ Coverage reports can be in the Cobertura, Clover or LCOV format. The format is r
 - <a id="ignore-unstaged"></a>`--ignore-unstaged`: do not count unstaged changes
 - <a id="include-untracked"></a>`--include-untracked`: count all lines of files that git does not track yet
 - <a id="fail-under"></a>`--fail-under <PERCENT>`: minimum acceptable diff coverage
+- <a id="src-roots"></a>`--src-roots <DIRECTORY>`: source directories of the files in JaCoCo XML reports, relative to the current directory (repeatable or comma-separated). JaCoCo names only the package of a file, so without this option a file matches in any source directory
 - <a id="missing-coverage"></a>`--missing-coverage <MODE>`: how to handle files missing from coverage (uncovered or ignore, default: ignore)
 - <a id="skip-coverage-path"></a>`--skip-coverage-path <REGEX>`: regex of file paths to skip from uncovered line calculations (repeatable or comma-separated)
 - <a id="output"></a>`--output <FORMAT=PATH>`: output target(s), repeatable or comma‑separated Formats: cli, summary, gitlab, json (note: cli and summary don’t take a path)
