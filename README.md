@@ -136,7 +136,7 @@ cargo install diff-coverage
 The images do not contain git, so they always need `--diff-file`.
 
 ```bash
-docker run --rm -v "$PWD":/work -w /work tilaven/diff-coverage:<version>-alpine \
+docker run --rm -v "$PWD":/work -w /work tilaven/diff-coverage:<version>-alpine-3.20 \
   diff-coverage coverage.xml --diff-file diff.diff
 ```
 
