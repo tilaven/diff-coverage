@@ -1,6 +1,7 @@
 use std::io::Write;
 
-use super::snippets::Snippet;
+use super::highlight::TokenKind;
+use super::snippets::{Snippet, SnippetLine};
 use super::{format_line_ranges, format_percent, CoverageReport, ReportGenerator, SourceDirs};
 use crate::util::io::PieceWriter;
 
@@ -122,7 +123,7 @@ impl HtmlReportGenerator<'_> {
         writeln!(out, "<h2 id=\"file-{index}\">{}</h2>", escape(path))?;
         let snippets = self
             .sources
-            .snippets_with_covered(path, uncovered_lines, covered_lines);
+            .highlighted_snippets(path, uncovered_lines, covered_lines);
         match snippets {
             Some(snippets) => {
                 for snippet in &snippets {
@@ -149,10 +150,30 @@ fn write_snippet(snippet: &Snippet, out: &mut dyn Write) -> std::io::Result<()> 
             out,
             "<span class=\"{class}\"><span class=\"number\">{}</span>{}\n</span>",
             line.number,
-            escape(&line.text)
+            colored(line)
         )?;
     }
     writeln!(out, "</code></pre>")
+}
+
+/// The escaped code of a line with its tokens in tags that the style sheet colors.
+fn colored(line: &SnippetLine) -> String {
+    let mut html = String::new();
+    let mut position = 0;
+    for token in &line.tokens {
+        let class = match token.kind {
+            TokenKind::Keyword => "keyword",
+            TokenKind::String => "string",
+            TokenKind::Comment => "comment",
+            TokenKind::Number => "constant",
+        };
+        html += &escape(&line.text[position..token.range.start]);
+        let text = escape(&line.text[token.range.clone()]);
+        html += &format!("<span class=\"{class}\">{text}</span>");
+        position = token.range.end;
+    }
+    html += &escape(&line.text[position..]);
+    html
 }
 
 /// Text for between tags. Paths and code come from the diff and must not become HTML.
@@ -166,7 +187,8 @@ fn escape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{write_snippet, HtmlReportGenerator, HEAD};
+    use super::{colored, write_snippet, HtmlReportGenerator, HEAD};
+    use crate::report::highlight::{Token, TokenKind};
     use crate::report::snippets::{Snippet, SnippetLine};
     use crate::report::{
         CoverageReport, CoveredFile, ReportGenerator, SkippedFile, SourceDirs, UncoveredFile,
@@ -266,6 +288,7 @@ mod tests {
             text: text.to_string(),
             is_uncovered,
             is_covered: false,
+            tokens: Vec::new(),
         };
         let snippet = Snippet {
             lines: vec![line(1, "", false), line(2, "</code><b>&amp;", true)],
@@ -277,6 +300,29 @@ mod tests {
             "<pre><code><span class=\"line\"><span class=\"number\">1</span>\n</span>\
              <span class=\"line uncovered\"><span class=\"number\">2</span>\
              &lt;/code&gt;&lt;b&gt;&amp;amp;\n</span></code></pre>\n"
+        );
+    }
+
+    #[test]
+    fn colors_tokens_and_escapes_code() {
+        let token = |kind, range| Token { kind, range };
+        let line = SnippetLine {
+            number: 1,
+            text: "if a < \"<b>\" && 1 //&".to_string(),
+            is_uncovered: false,
+            is_covered: false,
+            tokens: vec![
+                token(TokenKind::Keyword, 0..2),
+                token(TokenKind::String, 7..12),
+                token(TokenKind::Number, 16..17),
+                token(TokenKind::Comment, 18..21),
+            ],
+        };
+        assert_eq!(
+            colored(&line),
+            "<span class=\"keyword\">if</span> a &lt; \
+             <span class=\"string\">&quot;&lt;b&gt;&quot;</span> &amp;&amp; \
+             <span class=\"constant\">1</span> <span class=\"comment\">//&amp;</span>"
         );
     }
 }

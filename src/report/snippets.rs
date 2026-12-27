@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 
+use super::highlight::{Highlighter, Token};
 use super::UncoveredFile;
 use crate::util::io::BUFFER_SIZE;
 
@@ -22,8 +23,10 @@ pub struct SnippetLine {
     pub number: u32,
     pub text: String,
     pub is_uncovered: bool,
-    /// Set only by `snippets_with_covered`.
+    /// Set only by `highlighted_snippets`.
     pub is_covered: bool,
+    /// The parts of `text` to color. Set only by `highlighted_snippets`.
+    pub tokens: Vec<Token>,
 }
 
 /// The directories that the paths of a diff can be relative to.
@@ -38,28 +41,36 @@ impl SourceDirs {
 
     /// The code around the uncovered lines, or `None` if the source file cannot be read.
     pub fn snippets(&self, file: &UncoveredFile) -> Option<Vec<Snippet>> {
-        self.snippets_with_covered(&file.path, &file.uncovered_lines, &[])
+        read_snippets(self.open(&file.path)?, &file.uncovered_lines, &[], None).ok()
     }
 
-    /// The code around the uncovered and the covered lines, or `None` if the source file cannot
-    /// be read.
-    pub fn snippets_with_covered(
+    /// The code around the uncovered and the covered lines with its tokens, or `None` if the
+    /// source file cannot be read.
+    pub fn highlighted_snippets(
         &self,
         path: &str,
         uncovered_lines: &[u32],
         covered_lines: &[u32],
     ) -> Option<Vec<Snippet>> {
-        let source = self.open(path)?;
-        let reader = BufReader::with_capacity(BUFFER_SIZE, source);
-        read_snippets(reader, uncovered_lines, covered_lines).ok()
+        let highlighter = Highlighter::for_path(path);
+        read_snippets(
+            self.open(path)?,
+            uncovered_lines,
+            covered_lines,
+            highlighter,
+        )
+        .ok()
     }
 
-    fn open(&self, path: &str) -> Option<File> {
-        self.0.iter().find_map(|dir| {
-            let path = dir.join(path).canonicalize().ok()?;
-            let is_allowed = is_source_path(path.strip_prefix(dir).ok()?);
-            (is_allowed && path.is_file()).then(|| File::open(path).ok())?
-        })
+    fn open(&self, path: &str) -> Option<BufReader<File>> {
+        self.0
+            .iter()
+            .find_map(|dir| {
+                let path = dir.join(path).canonicalize().ok()?;
+                let is_allowed = is_source_path(path.strip_prefix(dir).ok()?);
+                (is_allowed && path.is_file()).then(|| File::open(path).ok())?
+            })
+            .map(|file| BufReader::with_capacity(BUFFER_SIZE, file))
     }
 }
 
@@ -86,6 +97,7 @@ fn read_snippets(
     mut source: impl BufRead,
     uncovered_lines: &[u32],
     covered_lines: &[u32],
+    mut highlighter: Option<Highlighter>,
 ) -> io::Result<Vec<Snippet>> {
     let mut marked_lines = [uncovered_lines, covered_lines].concat();
     marked_lines.sort_unstable();
@@ -101,10 +113,20 @@ fn read_snippets(
                 break;
             }
             number += 1;
-            if number >= first {
+            let is_shown = number >= first;
+            // A comment or a string can start in a line that is not shown.
+            if !is_shown && highlighter.is_none() {
+                continue;
+            }
+            let text = printable(&bytes);
+            let tokens = highlighter
+                .as_mut()
+                .map(|highlighter| highlighter.line(&text));
+            if is_shown {
                 snippet.lines.push(SnippetLine {
                     number,
-                    text: printable(&bytes),
+                    text,
+                    tokens: tokens.unwrap_or_default(),
                     is_uncovered: uncovered_lines.binary_search(&number).is_ok(),
                     is_covered: covered_lines.binary_search(&number).is_ok(),
                 });
@@ -147,6 +169,7 @@ fn printable(line: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{printable, read_snippets, snippet_ranges, source_dirs, SourceDirs};
+    use crate::report::highlight::{Highlighter, TokenKind};
     use crate::report::UncoveredFile;
     use std::path::PathBuf;
 
@@ -200,7 +223,7 @@ mod tests {
     #[test]
     fn reads_lines_around_uncovered_ones() {
         let source: String = (1..=30).map(|line| format!("line {line}\n")).collect();
-        let snippets = read_snippets(source.as_bytes(), &[2, 3, 28, 40], &[]).expect("read");
+        let snippets = read_snippets(source.as_bytes(), &[2, 3, 28, 40], &[], None).expect("read");
 
         let numbers: Vec<Vec<u32>> = snippets
             .iter()
@@ -220,7 +243,7 @@ mod tests {
     #[test]
     fn reads_lines_around_covered_ones() {
         let source = "line\n".repeat(30);
-        let snippets = read_snippets(source.as_bytes(), &[8], &[3, 7, 25]).expect("read");
+        let snippets = read_snippets(source.as_bytes(), &[8], &[3, 7, 25], None).expect("read");
 
         let marks: Vec<String> =
             snippets
@@ -241,9 +264,36 @@ mod tests {
     }
 
     #[test]
+    fn highlights_a_comment_that_starts_before_the_snippet() {
+        let source = format!("/*\n{}*/ let a;\n", "text\n".repeat(20));
+        let highlighter = Highlighter::for_path("a.rs");
+        let snippets = read_snippets(source.as_bytes(), &[22], &[], highlighter).expect("read");
+
+        let tokens: Vec<_> = snippets[0]
+            .lines
+            .iter()
+            .flat_map(|line| &line.tokens)
+            .map(|token| (token.kind, token.range.clone()))
+            .collect();
+        let comment = (TokenKind::Comment, 0..4);
+        let expected = [
+            comment.clone(),
+            comment.clone(),
+            comment.clone(),
+            comment,
+            (TokenKind::Comment, 0..2),
+            (TokenKind::Keyword, 3..6),
+        ];
+        assert_eq!(tokens, expected);
+    }
+
+    #[test]
     fn skips_lines_that_the_file_no_longer_has() {
-        assert_eq!(read_snippets(&b"a\nb"[..], &[4], &[]).expect("read"), []);
-        assert_eq!(read_snippets(&b""[..], &[1], &[]).expect("read"), []);
+        assert_eq!(
+            read_snippets(&b"a\nb"[..], &[4], &[], None).expect("read"),
+            []
+        );
+        assert_eq!(read_snippets(&b""[..], &[1], &[], None).expect("read"), []);
     }
 
     #[test]
