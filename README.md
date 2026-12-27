@@ -51,6 +51,8 @@ Coverage reports can be in the Cobertura, Clover, JaCoCo or LCOV format. The for
 
 ## Options
 
+- <a id="config-file"></a>`--config-file <PATH>`: TOML file with [settings](#settings-file) (default: `diff-coverage.toml` in the current directory, if it exists)
+- <a id="no-config"></a>`--no-config`: do not read settings from `diff-coverage.toml`
 - <a id="diff-file"></a>`--diff-file <PATH>`: diff to analyze. Without it, git compares the working tree with `--compare-branch`, so committed, staged and unstaged changes count
 - <a id="compare-branch"></a>`--compare-branch <BRANCH>`: branch, tag or commit to compare with (default: `origin/main`)
 - <a id="diff-range-notation"></a>`--diff-range-notation <NOTATION>`: `...` compares with the last commit shared with the branch, `..` with its tip (default: `...`)
@@ -67,6 +69,29 @@ Coverage reports can be in the Cobertura, Clover, JaCoCo or LCOV format. The for
 - <a id="annotation-level"></a>`--annotation-level <LEVEL>`: how GitHub shows the annotations of `--output github` (notice, warning or error, default: warning)
 - <a id="help"></a>`-h, --help`: show help
 - <a id="version"></a>`-V, --version`: show version
+
+## Settings file
+
+Options that are always the same can be in a file. `diff-coverage.toml` in the current directory is
+read automatically, `--config-file` reads another file instead. A setting has the name of its option
+without the `--`, and `coverage-paths` are the coverage files and directories:
+
+```toml
+coverage-paths = ["coverage/"]
+compare-branch = "origin/develop"
+fail-under = 80
+skip-coverage-path = ["^vendor/", "_generated\\.go$"]
+output = ["cli", "json=diff-cover.json"]
+show-uncovered = true
+```
+
+With this file, `diff-coverage` needs no arguments.
+
+- An option on the command line wins over the file. A list replaces the list from the file
+- `--diff-file` on the command line also turns off the git settings of the file, such as `compare-branch`, and the other way round
+- Paths are relative to the current directory, also with `--config-file`
+- Unknown settings are errors
+- The file can change what counts and where reports are written. To check code that you do not trust, use `--no-config`
 
 ## Performance highlights
 
