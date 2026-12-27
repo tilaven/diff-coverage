@@ -1,3 +1,45 @@
+# 0.7.0 - 2026-12-27
+
+This release fixes many cases where lines were measured wrongly, and it is much faster. Options and output formats are the same, but **results can differ from 0.6.1**, see "Before you update".
+
+Before you update
+- Coverage can change where 0.6.1 matched the wrong file or left out lines, so check a `--fail-under` threshold that was only just reached
+- Displayed percentages are truncated and no longer rounded up: 99.999% is shown as 99.99%, not 100.00%
+- GitLab fingerprints are new, so GitLab may once show existing issues as fixed and new
+- Input that used to pass silently is now an error with exit status 2: a file that is not a diff, coverage XML that is cut off, a coverage directory without reports, and an empty `--skip-coverage-path`
+
+Added
+- `check_name` in the GitLab Code Quality report
+- Diffs of merge commits (combined diffs) are supported
+- A warning if no changed file has coverage
+- Symlinks inside coverage directories are followed
+
+Fixed
+- Coverage paths are matched on whole path segments, so `bar.py` no longer matches `foobar.py`
+- Files with the same name are no longer mixed up in Clover reports with a `path`, or in Cobertura reports with a single `<source>`
+- Diffs with quoted file names, tabs after file names, no `a/` and `b/` prefixes, or bytes that are not UTF-8
+- Changed lines that look like a file header, such as `++ x`, are counted as lines
+- Cobertura lines with more than 4294967295 hits are measured
+- OpenClover conditional lines without a count are measured
+- The report format is detected from the XML structure
+- `--fail-under` no longer fails for some values that are equal to the threshold, such as 57 of 100 lines with 57
+- `--skip-coverage-path` accepts commas inside a regex, and empty items in its list no longer skip every file
+- Hidden and system files such as `.DS_Store` in coverage directories are ignored
+- GitLab fingerprints no longer depend on the Rust version of the build
+- Docker examples in the README
+
+Performance
+- About 7 times faster for a 41 MB diff with 44 MB of coverage: 49 ms instead of 341 ms, and 8 MB of memory instead of 17 MB
+- About 6 times faster with GitLab output, and 8 MB of memory instead of 69 MB
+- Large diffs and reports are read at the same time, with up to five threads
+- Faster Alpine and scratch images
+- About a quarter smaller programs
+
+# 0.6.1 - 2026-02-18
+
+Added
+- Push README to DockerHub as overview
+
 # 0.6.0 - 2026-02-18
 
 Added
