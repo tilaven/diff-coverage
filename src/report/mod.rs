@@ -3,7 +3,11 @@ pub mod gitlab_code_quality;
 pub mod json;
 pub mod summary;
 
-use std::io::Write;
+use std::io::{BufWriter, Write};
+
+use serde::Serialize;
+
+use crate::util::io::BUFFER_SIZE;
 
 pub use console::CliReportGenerator;
 pub use gitlab_code_quality::GitlabReportGenerator;
@@ -40,6 +44,15 @@ impl CoverageReport {
             (self.total_covered as f64 / self.total_changed as f64) * 100.0
         }
     }
+}
+
+/// Writes a value as indented JSON with a final line end, without holding all of it in memory.
+fn write_json<T: Serialize>(value: &T, out: &mut dyn Write) -> Result<(), String> {
+    let mut out = BufWriter::with_capacity(BUFFER_SIZE, out);
+    serde_json::to_writer_pretty(&mut out, value).map_err(|err| err.to_string())?;
+    writeln!(out)
+        .and_then(|()| out.flush())
+        .map_err(|err| err.to_string())
 }
 
 /// Formats a coverage percentage truncated to two decimals, so that it never
