@@ -90,8 +90,8 @@ fn write_file_table(report: &CoverageReport, out: &mut dyn Write) -> std::io::Re
             format_line_ranges(&file.uncovered_lines)
         )?;
     }
-    for path in &report.covered_files {
-        let path = escape(path);
+    for file in &report.covered_files {
+        let path = escape(&file.path);
         writeln!(out, "<tr><td>{path}</td><td>100.00%</td><td></td></tr>")?;
     }
     writeln!(out, "</table>")
@@ -128,7 +128,9 @@ fn escape(text: &str) -> String {
 mod tests {
     use super::{write_snippet, HtmlReportGenerator, HEAD};
     use crate::report::snippets::{Snippet, SnippetLine};
-    use crate::report::{CoverageReport, ReportGenerator, SkippedFile, SourceDirs, UncoveredFile};
+    use crate::report::{
+        CoverageReport, CoveredFile, ReportGenerator, SkippedFile, SourceDirs, UncoveredFile,
+    };
 
     fn render_body(report: &CoverageReport) -> String {
         let sources = SourceDirs::find();
@@ -150,8 +152,12 @@ mod tests {
                 uncovered_lines: vec![2, 3],
                 covered_lines: 1,
                 changed_lines: 3,
+                covered_line_numbers: Vec::new(),
             }],
-            covered_files: vec!["src/a&b.rs".to_string()],
+            covered_files: vec![CoveredFile {
+                path: "src/a&b.rs".to_string(),
+                covered_line_numbers: Vec::new(),
+            }],
             skipped_files: vec![SkippedFile {
                 path: "vendor/x.rs".to_string(),
                 pattern: "(?<name>\"')".to_string(),

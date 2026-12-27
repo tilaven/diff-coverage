@@ -82,6 +82,7 @@ mod tests {
                 uncovered_lines: vec![3, 7],
                 covered_lines: 0,
                 changed_lines: 2,
+                covered_line_numbers: Vec::new(),
             }],
             covered_files: Vec::new(),
             skipped_files: Vec::new(),
@@ -141,6 +142,7 @@ mod tests {
             uncovered_lines,
             covered_lines: 0,
             changed_lines: 2,
+            covered_line_numbers: Vec::new(),
         };
         let mut report = CoverageReport {
             total_changed: 0,

@@ -27,8 +27,8 @@ pub struct CoverageReport {
     pub total_changed: usize,
     pub total_covered: usize,
     pub uncovered_files: Vec<UncoveredFile>,
-    /// Paths of the files whose measured changed lines are all covered.
-    pub covered_files: Vec<String>,
+    /// The files whose measured changed lines are all covered.
+    pub covered_files: Vec<CoveredFile>,
     pub skipped_files: Vec<SkippedFile>,
 }
 
@@ -38,6 +38,15 @@ pub struct UncoveredFile {
     pub uncovered_lines: Vec<u32>,
     pub covered_lines: usize,
     pub changed_lines: usize,
+    /// Empty unless the report was asked to list them.
+    pub covered_line_numbers: Vec<u32>,
+}
+
+#[derive(Debug)]
+pub struct CoveredFile {
+    pub path: String,
+    /// Empty unless the report was asked to list them.
+    pub covered_line_numbers: Vec<u32>,
 }
 
 #[derive(Debug)]

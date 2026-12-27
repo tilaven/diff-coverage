@@ -159,6 +159,7 @@ mod tests {
             uncovered_lines: vec![1],
             covered_lines: 0,
             changed_lines: 1,
+            covered_line_numbers: Vec::new(),
         })?;
         Some(snippets[0].lines[0].text.clone())
     }

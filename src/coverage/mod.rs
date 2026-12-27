@@ -7,7 +7,7 @@ pub mod store;
 use std::io::{BufRead, BufReader, Read};
 
 use crate::diff::types::ChangedFile;
-use crate::report::{CoverageReport, SkippedFile, UncoveredFile};
+use crate::report::{CoverageReport, CoveredFile, SkippedFile, UncoveredFile};
 use crate::util::path::normalize_path;
 use owo_colors::OwoColorize;
 use quick_xml::events::Event;
@@ -214,11 +214,14 @@ pub(crate) fn parse_plain_number(value: &[u8]) -> Option<u32> {
     Some(number)
 }
 
+/// With `list_covered_lines` the report also has the numbers of the covered lines. Few outputs
+/// show them, and for a large diff they take a lot of memory.
 pub fn analyze_changed_coverage(
     changed_files: &[ChangedFile],
     coverage: &CoverageStore,
     treat_missing_as_uncovered: bool,
     skip_paths: &[Regex],
+    list_covered_lines: bool,
 ) -> Result<CoverageReport, store::CoverageLookupError> {
     let mut uncovered_files = Vec::new();
     let mut covered_files = Vec::new();
@@ -254,6 +257,7 @@ pub fn analyze_changed_coverage(
         unique_lines.sort_unstable();
         unique_lines.dedup();
         let mut uncovered_lines = Vec::new();
+        let mut covered_line_numbers = Vec::new();
         let mut covered_count = 0usize;
         let mut changed_count = 0usize;
 
@@ -264,6 +268,9 @@ pub fn analyze_changed_coverage(
                 }
                 if file_coverage.is_covered(line) {
                     covered_count += 1;
+                    if list_covered_lines {
+                        covered_line_numbers.push(line);
+                    }
                 } else {
                     uncovered_lines.push(line);
                 }
@@ -284,9 +291,13 @@ pub fn analyze_changed_coverage(
                 uncovered_lines,
                 covered_lines: covered_count,
                 changed_lines: changed_count,
+                covered_line_numbers,
             });
         } else if covered_count > 0 {
-            covered_files.push(normalized_path);
+            covered_files.push(CoveredFile {
+                path: normalized_path,
+                covered_line_numbers,
+            });
         }
     }
 
@@ -593,7 +604,8 @@ mod tests {
         store.add_line("src/foo.rs", 1, 2);
         store.add_line("src/foo.rs", 2, 0);
 
-        let report = analyze_changed_coverage(&changed_files, &store, true, &[]).expect("report");
+        let report =
+            analyze_changed_coverage(&changed_files, &store, true, &[], false).expect("report");
 
         assert_eq!(report.total_changed, 2);
         assert_eq!(report.total_covered, 1);
@@ -602,6 +614,11 @@ mod tests {
         let uncovered = &report.uncovered_files[0];
         assert_eq!(uncovered.path, "src/foo.rs");
         assert_eq!(uncovered.uncovered_lines, vec![2]);
+        assert!(uncovered.covered_line_numbers.is_empty());
+
+        let report =
+            analyze_changed_coverage(&changed_files, &store, true, &[], true).expect("report");
+        assert_eq!(report.uncovered_files[0].covered_line_numbers, vec![1]);
     }
 
     #[test]
@@ -620,7 +637,7 @@ mod tests {
             (CoverageStore::default(), vec![1, 2, 70, 90]),
         ] {
             let report =
-                analyze_changed_coverage(&changed_files, &store, true, &[]).expect("report");
+                analyze_changed_coverage(&changed_files, &store, true, &[], false).expect("report");
             assert_eq!(report.total_changed, 4);
             assert_eq!(report.uncovered_files[0].uncovered_lines, expected);
         }
@@ -634,7 +651,8 @@ mod tests {
         }];
 
         let store = CoverageStore::default();
-        let report = analyze_changed_coverage(&changed_files, &store, true, &[]).expect("report");
+        let report =
+            analyze_changed_coverage(&changed_files, &store, true, &[], false).expect("report");
 
         assert_eq!(report.total_changed, 2);
         assert_eq!(report.total_covered, 0);
@@ -653,7 +671,8 @@ mod tests {
         }];
 
         let store = CoverageStore::default();
-        let report = analyze_changed_coverage(&changed_files, &store, false, &[]).expect("report");
+        let report =
+            analyze_changed_coverage(&changed_files, &store, false, &[], false).expect("report");
 
         assert_eq!(report.total_changed, 0);
         assert_eq!(report.total_covered, 0);
@@ -678,8 +697,8 @@ mod tests {
         store.add_line("src/main.go", 10, 1);
 
         let patterns = [Regex::new(r"^pkg/mongodb").expect("regex")];
-        let report =
-            analyze_changed_coverage(&changed_files, &store, true, &patterns).expect("report");
+        let report = analyze_changed_coverage(&changed_files, &store, true, &patterns, false)
+            .expect("report");
 
         assert_eq!(report.total_changed, 1);
         assert_eq!(report.total_covered, 1);

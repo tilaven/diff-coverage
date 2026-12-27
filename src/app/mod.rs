@@ -49,6 +49,7 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
                 &coverage,
                 treat_missing_as_uncovered,
                 &skip_coverage_paths,
+                output_plan.order().contains(&cli::OutputFormat::Json),
             )
             .map_err(|err| AppError::usage(err.to_string()))?;
             write_reports(

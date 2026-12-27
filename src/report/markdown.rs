@@ -69,8 +69,8 @@ fn write_file_table(report: &CoverageReport, out: &mut dyn Write) -> std::io::Re
             format_line_ranges(&file.uncovered_lines)
         )?;
     }
-    for path in &report.covered_files {
-        writeln!(out, "| {} | 100.00% | |", table_cell(path))?;
+    for file in &report.covered_files {
+        writeln!(out, "| {} | 100.00% | |", table_cell(&file.path))?;
     }
     Ok(())
 }
@@ -115,7 +115,9 @@ fn longest_backticks(text: &str) -> usize {
 mod tests {
     use super::{code_span, table_cell, write_snippet, MarkdownReportGenerator};
     use crate::report::snippets::{Snippet, SnippetLine};
-    use crate::report::{CoverageReport, ReportGenerator, SkippedFile, SourceDirs, UncoveredFile};
+    use crate::report::{
+        CoverageReport, CoveredFile, ReportGenerator, SkippedFile, SourceDirs, UncoveredFile,
+    };
 
     fn render(report: &CoverageReport) -> String {
         let sources = SourceDirs::find();
@@ -136,8 +138,12 @@ mod tests {
                 uncovered_lines: vec![2, 3],
                 covered_lines: 1,
                 changed_lines: 3,
+                covered_line_numbers: Vec::new(),
             }],
-            covered_files: vec!["src/ok.rs".to_string()],
+            covered_files: vec![CoveredFile {
+                path: "src/ok.rs".to_string(),
+                covered_line_numbers: Vec::new(),
+            }],
             skipped_files: vec![SkippedFile {
                 path: "vendor/x.rs".to_string(),
                 pattern: "^vendor".to_string(),
