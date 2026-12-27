@@ -1,23 +1,23 @@
 use std::io::Write;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
-use super::{CoverageReport, ReportGenerator};
+use super::{write_json, CoverageReport, ReportGenerator};
 
 pub struct GitlabReportGenerator;
 
 #[derive(Serialize)]
-struct CodeQualityIssue {
+struct CodeQualityIssue<'a> {
     description: String,
     check_name: &'static str,
     fingerprint: String,
-    severity: String,
-    location: IssueLocation,
+    severity: &'static str,
+    location: IssueLocation<'a>,
 }
 
 #[derive(Serialize)]
-struct IssueLocation {
-    path: String,
+struct IssueLocation<'a> {
+    path: &'a str,
     lines: IssueLines,
 }
 
@@ -27,37 +27,39 @@ struct IssueLines {
     end: u32,
 }
 
-pub fn render_report(report: &CoverageReport) -> Result<String, String> {
-    let mut issues = Vec::new();
+/// The issues of a report as a JSON list. They are made one by one while they are written,
+/// because a large diff can have hundreds of thousands of them.
+struct Issues<'a>(&'a CoverageReport);
 
-    for file in &report.uncovered_files {
-        for line in &file.uncovered_lines {
-            issues.push(CodeQualityIssue {
-                description: format!("Uncovered changed line {line}."),
-                check_name: "uncovered-changed-line",
-                fingerprint: fingerprint_for(&file.path, *line),
-                severity: "minor".to_string(),
-                location: IssueLocation {
-                    path: file.path.clone(),
-                    lines: IssueLines {
-                        begin: *line,
-                        end: *line,
-                    },
-                },
-            });
-        }
+impl Serialize for Issues<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.uncovered_files.iter().flat_map(|file| {
+            file.uncovered_lines
+                .iter()
+                .map(|&line| issue_for(&file.path, line))
+        }))
     }
+}
 
-    let mut payload = serde_json::to_string_pretty(&issues).map_err(|err| err.to_string())?;
-    payload.push('\n');
-    Ok(payload)
+fn issue_for(path: &str, line: u32) -> CodeQualityIssue<'_> {
+    CodeQualityIssue {
+        description: format!("Uncovered changed line {line}."),
+        check_name: "uncovered-changed-line",
+        fingerprint: fingerprint_for(path, line),
+        severity: "minor",
+        location: IssueLocation {
+            path,
+            lines: IssueLines {
+                begin: line,
+                end: line,
+            },
+        },
+    }
 }
 
 impl ReportGenerator for GitlabReportGenerator {
     fn write_report(&self, report: &CoverageReport, out: &mut dyn Write) -> Result<(), String> {
-        let payload = render_report(report)?;
-        out.write_all(payload.as_bytes())
-            .map_err(|err| err.to_string())
+        write_json(&Issues(report), out)
     }
 }
 
@@ -143,5 +145,54 @@ mod tests {
             .expect("lines");
         assert_eq!(lines.get("begin").and_then(Value::as_u64), Some(3));
         assert_eq!(lines.get("end").and_then(Value::as_u64), Some(3));
+    }
+
+    #[test]
+    fn keeps_the_layout_of_the_file() {
+        let file = |path: &str, uncovered_lines| UncoveredFile {
+            path: path.to_string(),
+            uncovered_lines,
+            covered_lines: 0,
+            changed_lines: 2,
+        };
+        let mut report = CoverageReport {
+            total_changed: 0,
+            total_covered: 0,
+            uncovered_files: Vec::new(),
+            skipped_files: Vec::new(),
+        };
+        let render = |report: &CoverageReport| {
+            let mut out = Vec::new();
+            GitlabReportGenerator
+                .write_report(report, &mut out)
+                .expect("write report");
+            String::from_utf8(out).expect("utf8")
+        };
+        assert_eq!(render(&report), "[]\n");
+
+        report.uncovered_files = vec![file("a\"b.rs", vec![3]), file("c.rs", vec![7])];
+        let text = render(&report);
+        assert!(text.starts_with(
+            r#"[
+  {
+    "description": "Uncovered changed line 3.",
+    "check_name": "uncovered-changed-line",
+    "fingerprint": ""#
+        ));
+        assert!(text.ends_with(
+            r#"",
+    "severity": "minor",
+    "location": {
+      "path": "c.rs",
+      "lines": {
+        "begin": 7,
+        "end": 7
+      }
+    }
+  }
+]
+"#
+        ));
+        assert!(text.contains(r#""path": "a\"b.rs","#));
     }
 }

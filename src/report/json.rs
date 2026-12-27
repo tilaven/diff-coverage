@@ -2,50 +2,45 @@ use std::io::Write;
 
 use serde::Serialize;
 
-use super::{CoverageReport, ReportGenerator};
+use super::{write_json, CoverageReport, ReportGenerator};
 
 #[derive(Serialize)]
-struct JsonReport {
+struct JsonReport<'a> {
     total_changed: usize,
     total_covered: usize,
     coverage_percent: f64,
-    uncovered_files: Vec<JsonFile>,
+    uncovered_files: Vec<JsonFile<'a>>,
 }
 
 #[derive(Serialize)]
-struct JsonFile {
-    path: String,
-    uncovered_lines: Vec<u32>,
+struct JsonFile<'a> {
+    path: &'a str,
+    uncovered_lines: &'a [u32],
 }
 
 pub struct JsonReportGenerator;
 
 impl ReportGenerator for JsonReportGenerator {
     fn write_report(&self, report: &CoverageReport, out: &mut dyn Write) -> Result<(), String> {
-        let payload = render_report(report)?;
-        out.write_all(payload.as_bytes())
-            .map_err(|err| err.to_string())
+        write_json(&payload_for(report), out)
     }
 }
 
-fn render_report(report: &CoverageReport) -> Result<String, String> {
+fn payload_for(report: &CoverageReport) -> JsonReport<'_> {
     let uncovered_files = report
         .uncovered_files
         .iter()
         .map(|file| JsonFile {
-            path: file.path.clone(),
-            uncovered_lines: file.uncovered_lines.clone(),
+            path: &file.path,
+            uncovered_lines: &file.uncovered_lines,
         })
         .collect();
-    let payload = JsonReport {
+    JsonReport {
         total_changed: report.total_changed,
         total_covered: report.total_covered,
         coverage_percent: report.coverage_percent(),
         uncovered_files,
-    };
-    let mut text = serde_json::to_string_pretty(&payload).map_err(|err| err.to_string())?;
-    text.push('\n');
-    Ok(text)
+    }
 }
 
 #[cfg(test)]
