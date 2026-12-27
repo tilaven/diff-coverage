@@ -1,6 +1,8 @@
 pub mod console;
 pub mod github;
 pub mod gitlab_code_quality;
+#[allow(dead_code)]
+pub mod highlight;
 pub mod html;
 pub mod json;
 pub mod markdown;
