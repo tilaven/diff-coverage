@@ -7,6 +7,13 @@ fast, reliable feedback you can trust.
 ## Usage
 
 ```shell
+# Compare the working tree with origin/main (needs git)
+diff-coverage coverage.xml
+
+# Compare with another branch
+diff-coverage coverage.xml --compare-branch origin/develop
+
+# Use a diff that you already have
 diff-coverage coverage.xml --diff-file diff.diff
 
 # Multiple coverage inputs (repeat or comma‑separated)
@@ -30,7 +37,13 @@ Coverage reports can be in the Cobertura, Clover or LCOV format. The format is r
 
 ## Options
 
-- <a id="diff-file"></a>`--diff-file <PATH>`: diff to analyze
+- <a id="diff-file"></a>`--diff-file <PATH>`: diff to analyze. Without it, git compares the working tree with `--compare-branch`, so committed, staged and unstaged changes count
+- <a id="compare-branch"></a>`--compare-branch <BRANCH>`: branch, tag or commit to compare with (default: `origin/main`)
+- <a id="diff-range-notation"></a>`--diff-range-notation <NOTATION>`: `...` compares with the last commit shared with the branch, `..` with its tip (default: `...`)
+- <a id="ignore-whitespace"></a>`--ignore-whitespace`: do not count lines where only whitespace changed
+- <a id="ignore-staged"></a>`--ignore-staged`: do not count staged changes
+- <a id="ignore-unstaged"></a>`--ignore-unstaged`: do not count unstaged changes
+- <a id="include-untracked"></a>`--include-untracked`: count all lines of files that git does not track yet
 - <a id="fail-under"></a>`--fail-under <PERCENT>`: minimum acceptable diff coverage
 - <a id="missing-coverage"></a>`--missing-coverage <MODE>`: how to handle files missing from coverage (uncovered or ignore, default: ignore)
 - <a id="skip-coverage-path"></a>`--skip-coverage-path <REGEX>`: regex of file paths to skip from uncovered line calculations (repeatable or comma-separated)
@@ -80,6 +93,8 @@ cargo install diff-coverage
 ```
 
 ### Docker
+
+The images do not contain git, so they always need `--diff-file`.
 
 ```bash
 docker run --rm -v "$PWD":/work -w /work tilaven/diff-coverage:<version>-alpine \

@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum, ValueHint};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, ValueEnum, ValueHint};
 use regex::Regex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ValueEnum)]
@@ -69,6 +69,62 @@ pub enum MissingCoverageMode {
     Ignore,
 }
 
+/// Where the changes of a branch start, written the way `git diff` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DiffRange {
+    /// At the commit where the branch left the compare branch.
+    #[value(name = "...")]
+    ThreeDots,
+    /// At the tip of the compare branch.
+    #[value(name = "..")]
+    TwoDots,
+}
+
+/// What to compare when git makes the diff.
+#[derive(Debug, Args)]
+pub struct GitOptions {
+    #[arg(
+        long,
+        value_name = "BRANCH",
+        default_value = "origin/main",
+        conflicts_with = "diff_file",
+        help = "Branch, tag or commit that git compares the working tree with"
+    )]
+    pub compare_branch: String,
+    #[arg(
+        long,
+        value_name = "NOTATION",
+        default_value = "...",
+        conflicts_with = "diff_file",
+        help = "Compare with the last commit shared with the branch (...) or with its tip (..)"
+    )]
+    pub diff_range_notation: DiffRange,
+    #[arg(
+        long,
+        conflicts_with = "diff_file",
+        help = "Do not count lines where only whitespace changed"
+    )]
+    pub ignore_whitespace: bool,
+    #[arg(
+        long,
+        conflicts_with = "diff_file",
+        help = "Do not count staged changes"
+    )]
+    pub ignore_staged: bool,
+    #[arg(
+        long,
+        conflicts_with = "diff_file",
+        help = "Do not count unstaged changes"
+    )]
+    pub ignore_unstaged: bool,
+    #[arg(
+        long,
+        conflicts_with = "diff_file",
+        help = "Count all lines of files that git does not track yet"
+    )]
+    pub include_untracked: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputTarget {
     pub format: OutputFormat,
@@ -83,8 +139,14 @@ pub struct OutputTarget {
     arg_required_else_help = true
 )]
 pub struct CliOptions {
-    #[arg(long, value_name = "PATH")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Diff to analyze; without it, git compares the working tree with --compare-branch"
+    )]
     pub diff_file: Option<PathBuf>,
+    #[command(flatten)]
+    pub git: GitOptions,
     #[arg(
         value_name = "COVERAGE",
         help = "Coverage file or directory; can be repeated or comma-separated",
@@ -261,7 +323,7 @@ pub fn print_help() {
 mod tests {
     use std::ffi::OsString;
 
-    use super::{parse_args, MissingCoverageMode, OutputFormat};
+    use super::{parse_args, DiffRange, MissingCoverageMode, OutputFormat};
 
     #[test]
     fn parses_diff_file_flag() {
@@ -282,6 +344,43 @@ mod tests {
         ])
         .expect("parse");
         assert_eq!(options.diff_file.unwrap().to_string_lossy(), "diff.txt");
+    }
+
+    #[test]
+    fn parses_git_options() {
+        let parse = |args: &[&str]| {
+            let args = ["bin", "cov.xml"].iter().chain(args);
+            parse_args(args.map(OsString::from))
+        };
+
+        let git = parse(&[]).expect("parse").git;
+        assert_eq!(git.compare_branch, "origin/main");
+        assert_eq!(git.diff_range_notation, DiffRange::ThreeDots);
+        assert!(!git.ignore_staged && !git.ignore_unstaged);
+        assert!(!git.ignore_whitespace && !git.include_untracked);
+
+        let git = parse(&["--compare-branch", "dev", "--diff-range-notation", ".."])
+            .expect("parse")
+            .git;
+        assert_eq!(git.compare_branch, "dev");
+        assert_eq!(git.diff_range_notation, DiffRange::TwoDots);
+        assert!(parse(&["--diff-range-notation", "...."]).is_err());
+    }
+
+    #[test]
+    fn rejects_git_options_with_a_diff_file() {
+        for option in [
+            "--compare-branch=dev",
+            "--diff-range-notation=..",
+            "--ignore-whitespace",
+            "--ignore-staged",
+            "--ignore-unstaged",
+            "--include-untracked",
+        ] {
+            let args = ["bin", "cov.xml", "--diff-file", "a.diff", option];
+            let err = parse_args(args.map(OsString::from)).expect_err(option);
+            assert!(err.contains("cannot be used with"), "{err}");
+        }
     }
 
     #[test]
