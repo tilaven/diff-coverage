@@ -179,6 +179,24 @@ fn fail_under_accepts_coverage_equal_to_the_threshold() {
 }
 
 #[test]
+fn minimum_change_ignores_fail_under_for_small_changes() {
+    let exit_code = |minimum: &str| {
+        let args = ["--fail-under", "80", "--minimum-change", minimum];
+        let output = run("a.py", 1, 10, &args);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(stderr.contains("Coverage 10.00% is below --fail-under 80.00%"));
+        assert_eq!(
+            output.status.success(),
+            stderr.contains("fewer than --minimum-change")
+        );
+        output.status.code()
+    };
+    assert_eq!(exit_code("11"), Some(0));
+    assert_eq!(exit_code("10"), Some(1));
+    assert_eq!(exit_code("0"), Some(1));
+}
+
+#[test]
 fn fail_under_rejects_coverage_just_below_the_threshold() {
     let output = run("a.py", 56999, 100_000, &["--fail-under", "57"]);
 

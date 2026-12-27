@@ -11,6 +11,7 @@ pub(crate) fn write_reports(
     report: &report::CoverageReport,
     output_plan: &OutputPlan,
     annotation_level: cli::AnnotationLevel,
+    json_all_files: bool,
     show_uncovered: bool,
     show_covered: bool,
 ) -> Result<(), AppError> {
@@ -77,7 +78,9 @@ pub(crate) fn write_reports(
                 let path = output_plan
                     .path_for(format)
                     .expect("json output path present");
-                let generator = report::JsonReportGenerator;
+                let generator = report::JsonReportGenerator {
+                    all_files: json_all_files,
+                };
                 write_report_to_path(&generator, report, path, "JSON").map_err(AppError::usage)?;
                 eprintln!("Success: JSON report written to {}.", path.display());
             }

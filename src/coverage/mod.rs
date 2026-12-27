@@ -5,6 +5,7 @@ pub mod lcov;
 pub mod store;
 
 use std::io::{BufRead, BufReader, Read};
+use std::path::PathBuf;
 
 use crate::diff::types::ChangedFile;
 use crate::report::{CoverageReport, CoveredFile, SkippedFile, UncoveredFile};
@@ -18,6 +19,26 @@ use store::CoverageStore;
 pub trait CoverageParser {
     fn can_parse<R: Read>(&self, reader: R) -> std::io::Result<bool>;
     fn parse<R: Read>(&self, reader: R, sink: &mut dyn CoverageSink) -> std::io::Result<()>;
+}
+
+/// A parser for each format.
+pub struct Parsers {
+    pub(crate) cobertura: cobertura::CoberturaParser,
+    pub(crate) jacoco: jacoco::JacocoParser,
+    pub(crate) clover: clover::CloverParser,
+    pub(crate) lcov: lcov::LcovParser,
+}
+
+impl Parsers {
+    /// With `branch_coverage` a line of which only some branches ran counts as uncovered.
+    pub fn new(src_roots: &[PathBuf], branch_coverage: bool) -> Self {
+        Self {
+            cobertura: cobertura::CoberturaParser { branch_coverage },
+            jacoco: jacoco::JacocoParser::new(src_roots, branch_coverage),
+            clover: clover::CloverParser { branch_coverage },
+            lcov: lcov::LcovParser { branch_coverage },
+        }
+    }
 }
 
 pub trait CoverageSink {
@@ -401,14 +422,17 @@ mod tests {
             (recorder.calls, format!("{result:?}"))
         }
 
-        let cobertura = parse(CoberturaParser, xml, 1);
-        let clover = parse(CloverParser, xml, 1);
+        let cobertura = parse(CoberturaParser::default(), xml, 1);
+        let clover = parse(CloverParser::default(), xml, 1);
         for &size in sizes {
             assert!(
-                parse(CoberturaParser, xml, size) == cobertura,
+                parse(CoberturaParser::default(), xml, size) == cobertura,
                 "{size} {xml}"
             );
-            assert!(parse(CloverParser, xml, size) == clover, "{size} {xml}");
+            assert!(
+                parse(CloverParser::default(), xml, size) == clover,
+                "{size} {xml}"
+            );
         }
     }
 
@@ -490,6 +514,76 @@ mod tests {
             assert!(xml.len() > 2 * crate::util::io::BUFFER_SIZE);
             check_chunks(&xml, &[usize::MAX]);
         }
+    }
+
+    /// The covered ones of the measured lines, with and without `branch_coverage`. Every
+    /// report is read with and without the shortcut for plain lines.
+    fn covered_lines<P: CoverageParser>(
+        xml: &str,
+        parser: impl Fn(&super::Parsers) -> &P,
+    ) -> [Vec<u32>; 2] {
+        [false, true].map(|branch_coverage| {
+            let parsers = super::Parsers::new(&[], branch_coverage);
+            let [covered, slowly_covered] = [usize::MAX, 1].map(|size| {
+                let bytes = xml.as_bytes();
+                let mut store = CoverageStore::default();
+                parser(&parsers)
+                    .parse(Chunks { bytes, size }, &mut store)
+                    .expect("parse");
+                let coverage = store.get("a").expect("a");
+                let count = xml.matches("<line ").count() as u32;
+                assert_eq!(coverage.measured_lines(), Vec::from_iter(1..=count));
+                coverage.covered_lines()
+            });
+            assert_eq!(covered, slowly_covered, "{xml}");
+            covered
+        })
+    }
+
+    #[test]
+    fn finds_missed_branches_in_cobertura() {
+        let xml = r#"<coverage><packages/><class filename="a"><lines>
+            <line number="1" hits="4" branch="true" condition-coverage="50% (1/2)"/>
+            <line number="2" hits="4" branch="true" condition-coverage="100% (2/2)"/>
+            <line number="3" hits="0" branch="true" condition-coverage="0% (0/2)"/>
+            <line number="4" hits="4" branch="false"/>
+            <line condition-coverage='75% (3/4)' branch='True' hits='4' number='5'></line>
+            <line number="6" hits="4" branch="true" condition-coverage="0% (0/0)"/>
+            <line number="7" hits="4" branch="true" condition-coverage="unknown"/>
+            <line number="8" hits="4" branch="true" condition-coverage="50% &#40;1/2)"/>
+            </lines></class></coverage>"#;
+        let expected = [vec![1, 2, 4, 5, 6, 7, 8], vec![2, 4, 6, 7]];
+        assert_eq!(covered_lines(xml, |parsers| &parsers.cobertura), expected);
+    }
+
+    #[test]
+    fn finds_missed_branches_in_clover() {
+        // Lines 1 to 4 as OpenClover writes them, and lines 5 to 7 as Istanbul does.
+        let xml = r#"<coverage><project><file name="a">
+            <line num="1" type="cond" truecount="3" falsecount="0"/>
+            <line num="2" type="cond" truecount="0" falsecount="3"/>
+            <line num="3" type="cond" truecount="1" falsecount="1"/>
+            <line num="4" type="cond" truecount="0" falsecount="0"/>
+            <line num="5" count="4" type="cond" truecount="1" falsecount="1"/>
+            <line num="6" count="4" type="cond" truecount="2" falsecount="0"/>
+            <line num="7" count="4" type="cond" truecount="0" falsecount="1"></line>
+            <line num="8" count="4" type="stmt"/>
+            </file></project></coverage>"#;
+        let expected = [vec![1, 2, 3, 5, 6, 7, 8], vec![3, 6, 8]];
+        assert_eq!(covered_lines(xml, |parsers| &parsers.clover), expected);
+    }
+
+    #[test]
+    fn finds_missed_branches_in_jacoco() {
+        let xml = r#"<report name="r"><package name=""><sourcefile name="a">
+            <line nr="1" mi="0" ci="4" mb="1" cb="1"/>
+            <line nr="2" mi="0" ci="4" mb="0" cb="2"/>
+            <line nr="3" mi="4" ci="0" mb="2" cb="0"/>
+            <line mb='1' cb='1' ci='4' mi='0' nr='4'></line>
+            <line nr="5" mi="1" ci="4"/>
+            </sourcefile></package></report>"#;
+        let expected = [vec![1, 2, 4, 5], vec![2, 5]];
+        assert_eq!(covered_lines(xml, |parsers| &parsers.jacoco), expected);
     }
 
     #[test]

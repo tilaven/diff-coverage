@@ -10,7 +10,11 @@ use crate::util::path::{current_dir, normalize_path};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
-pub struct CoberturaParser;
+#[derive(Default)]
+pub struct CoberturaParser {
+    /// Whether a line that ran counts as uncovered when some of its branches did not.
+    pub branch_coverage: bool,
+}
 
 impl CoverageParser for CoberturaParser {
     fn can_parse<R: Read>(&self, reader: R) -> Result<bool> {
@@ -60,7 +64,9 @@ impl CoverageParser for CoberturaParser {
                     }
                     b"line" => {
                         if let Some(file) = current_file.filter(|_| !line_is_read) {
-                            if let Some((number, hits)) = read_line_attributes(&event)? {
+                            if let Some((number, hits)) =
+                                read_line_attributes(&event, self.branch_coverage)?
+                            {
                                 sink.on_line(file, number, hits);
                             }
                         }
@@ -75,7 +81,9 @@ impl CoverageParser for CoberturaParser {
                     }
                     b"line" => {
                         if let Some(file) = current_file {
-                            if let Some((number, hits)) = read_line_attributes(&event)? {
+                            if let Some((number, hits)) =
+                                read_line_attributes(&event, self.branch_coverage)?
+                            {
                                 sink.on_line(file, number, hits);
                             }
                         }
@@ -117,11 +125,13 @@ impl CoverageParser for CoberturaParser {
             }
             buf.clear();
             line_is_read = match current_file {
-                Some(file) if after_tag => {
-                    read_plain_lines(&mut xml, read_plain_attributes, |number, hits| {
+                Some(file) if after_tag => read_plain_lines(
+                    &mut xml,
+                    |attributes| read_plain_attributes(attributes, self.branch_coverage),
+                    |number, hits| {
                         sink.on_line(file, number, hits);
-                    })
-                }
+                    },
+                ),
                 _ => false,
             };
         }
@@ -148,27 +158,50 @@ pub(super) fn read_attribute(
 
 /// Fast path of `read_line_attributes`, `None` if the line needs the full one. Also returns
 /// the bytes after the attributes.
-fn read_plain_attributes(attributes: &[u8]) -> Option<(Line, &[u8])> {
+fn read_plain_attributes(attributes: &[u8], branch_coverage: bool) -> Option<(Line, &[u8])> {
     let mut number = None;
     let mut hits = None;
+    let mut misses_branch = false;
     let rest = visit_plain_attributes(attributes, |name, value| {
         match name {
             b"number" => number = Some(parse_plain_number(value)?),
             b"hits" => hits = Some(parse_plain_number(value)?),
+            b"condition-coverage" if branch_coverage => {
+                if value.contains(&b'&') {
+                    return None;
+                }
+                misses_branch = has_missed_condition(std::str::from_utf8(value).ok()?);
+            }
             _ => {}
         }
         Some(())
     })?;
-    Some((number.zip(hits), rest))
+    let line = number.zip(hits.map(|hits| if misses_branch { 0 } else { hits }));
+    Some((line, rest))
 }
 
-fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Line> {
-    if let Some((line, b"" | b" ")) = read_plain_attributes(event.attributes_raw()) {
+/// Whether not all conditions of a line ran, from a text such as `50% (1/2)`.
+fn has_missed_condition(condition_coverage: &str) -> bool {
+    let counts = || {
+        let (_, counts) = condition_coverage.split_once('(')?;
+        let (covered, total) = counts.split_once(')')?.0.split_once('/')?;
+        Some((covered.parse::<u32>().ok()?, total.parse::<u32>().ok()?))
+    };
+    counts().is_some_and(|(covered, total)| covered < total)
+}
+
+fn read_line_attributes(
+    event: &quick_xml::events::BytesStart<'_>,
+    branch_coverage: bool,
+) -> Result<Line> {
+    let plain = read_plain_attributes(event.attributes_raw(), branch_coverage);
+    if let Some((line, b"" | b" ")) = plain {
         return Ok(line);
     }
 
     let mut number: Option<u32> = None;
     let mut hits: Option<u32> = None;
+    let mut misses_branch = false;
 
     for attr in event.attributes() {
         let attr = attr.map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
@@ -185,11 +218,18 @@ fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Lin
                     .map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
                 hits = parse_u32_lossy(&value);
             }
+            b"condition-coverage" if branch_coverage => {
+                let value = attr
+                    .unescape_value()
+                    .map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
+                misses_branch = has_missed_condition(&value);
+            }
             _ => {}
         }
     }
 
     match (number, hits) {
+        (Some(number), Some(_)) if misses_branch => Ok(Some((number, 0))),
         (Some(number), Some(hits)) => Ok(Some((number, hits))),
         _ => Ok(None),
     }
@@ -256,7 +296,9 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/coverage_cobertura.xml"
         )));
-        assert!(CoberturaParser.can_parse(file).expect("detect cobertura"));
+        assert!(CoberturaParser::default()
+            .can_parse(file)
+            .expect("detect cobertura"));
     }
 
     #[test]
@@ -265,7 +307,9 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/coverage_clover.xml"
         )));
-        assert!(!CoberturaParser.can_parse(file).expect("detect clover"));
+        assert!(!CoberturaParser::default()
+            .can_parse(file)
+            .expect("detect clover"));
     }
 
     #[test]
@@ -275,7 +319,7 @@ mod tests {
             "/tests/fixtures/coverage_cobertura.xml"
         )));
         let mut store = CoverageStore::default();
-        CoberturaParser
+        CoberturaParser::default()
             .parse(file, &mut store)
             .expect("parse cobertura");
 
@@ -304,7 +348,7 @@ mod tests {
   </packages>
 </coverage>"#;
         let mut store = CoverageStore::default();
-        CoberturaParser
+        CoberturaParser::default()
             .parse(Cursor::new(xml), &mut store)
             .expect("parse cobertura");
 
@@ -325,7 +369,7 @@ mod tests {
         ]
         .concat();
         let mut store = CoverageStore::default();
-        CoberturaParser
+        CoberturaParser::default()
             .parse(Cursor::new(xml), &mut store)
             .map_err(|err| err.to_string())?;
         let coverage = store.file_coverage("a").expect("lookup").expect("file");
@@ -414,7 +458,7 @@ mod tests {
             r#"<coverage><class filename="a.py"></class>
 "#,
         ] {
-            let err = CoberturaParser
+            let err = CoberturaParser::default()
                 .parse(Cursor::new(xml), &mut CoverageStore::default())
                 .expect_err(xml);
             assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
@@ -434,7 +478,7 @@ mod tests {
 
 "#,
         ] {
-            CoberturaParser
+            CoberturaParser::default()
                 .parse(Cursor::new(xml), &mut CoverageStore::default())
                 .expect(xml);
         }
@@ -450,7 +494,7 @@ mod tests {
             r#"<coverage><sources>{sources}</sources><packages><class filename="{filename}"/></packages></coverage>"#
         );
         let mut store = CoverageStore::default();
-        CoberturaParser
+        CoberturaParser::default()
             .parse(Cursor::new(xml), &mut store)
             .expect("parse cobertura");
         store.files.into_keys().map(|key| key.to_string()).collect()
@@ -504,7 +548,7 @@ mod tests {
     }
 
     fn detects(xml: &str) -> bool {
-        CoberturaParser
+        CoberturaParser::default()
             .can_parse(Cursor::new(xml))
             .expect("detect cobertura")
     }
