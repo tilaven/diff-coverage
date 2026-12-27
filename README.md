@@ -61,6 +61,7 @@ Coverage reports can be in the Cobertura, Clover, JaCoCo or LCOV format. The for
 - <a id="fail-under"></a>`--fail-under <PERCENT>`: minimum acceptable diff coverage
 - <a id="src-roots"></a>`--src-roots <DIRECTORY>`: source directories of the files in JaCoCo XML reports, relative to the current directory (repeatable or comma-separated). JaCoCo names only the package of a file, so without this option a file matches in any source directory
 - <a id="missing-coverage"></a>`--missing-coverage <MODE>`: how to handle files missing from coverage (uncovered or ignore, default: ignore)
+- <a id="branch-coverage"></a>`--branch-coverage`: count a line as uncovered when it ran but some of its branches did not. The report has to contain branches: `condition-coverage` in Cobertura, `truecount` and `falsecount` in Clover, `mb` in JaCoCo, `BRDA` in LCOV. With several reports, one in which all branches of the line ran is enough
 - <a id="skip-coverage-path"></a>`--skip-coverage-path <REGEX>`: regex of file paths to skip from uncovered line calculations (repeatable or comma-separated)
 - <a id="output"></a>`--output <FORMAT=PATH>`: output target(s), repeatable or comma‑separated Formats: cli, summary, github, gitlab, html, json, markdown (note: cli, summary and github don’t take a path)
 - <a id="show-uncovered"></a>`--show-uncovered`: show the code of uncovered lines in the cli output (html and markdown always have it). It is read from the files in the git repository or the current directory, so they have to be the version that the diff leads to
