@@ -189,3 +189,24 @@ fn fail_under_rejects_coverage_just_below_the_threshold() {
         "stderr: {stderr}"
     );
 }
+
+#[test]
+fn github_annotations_go_to_stdout() {
+    let output = run("src/a.py", 1, 3, &["--output", "github"]);
+
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "::warning file=src/a.py,line=2,endLine=3,title=Missing coverage::Lines 2-3 not covered by tests\n"
+    );
+}
+
+#[test]
+fn github_annotations_can_be_combined_with_other_outputs() {
+    let args = ["--output", "github,summary", "--annotation-level", "error"];
+    let output = run("src/a.py", 1, 2, &args);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("::error file=src/a.py,line=2,"));
+    assert!(stdout.contains("\nSummary: 50.00%"), "{stdout}");
+}

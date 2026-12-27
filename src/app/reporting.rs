@@ -10,6 +10,7 @@ use super::output::OutputPlan;
 pub(crate) fn write_reports(
     report: &report::CoverageReport,
     output_plan: &OutputPlan,
+    annotation_level: cli::AnnotationLevel,
 ) -> Result<(), AppError> {
     for format in output_plan.order() {
         match format {
@@ -34,6 +35,17 @@ pub(crate) fn write_reports(
                     )));
                 }
                 eprintln!("Success: summary report generated.");
+            }
+            cli::OutputFormat::Github => {
+                let generator = report::GithubReportGenerator {
+                    level: annotation_level,
+                };
+                generator
+                    .write_report(report, &mut std::io::stdout())
+                    .map_err(|err| {
+                        AppError::usage(format!("Failed to write GitHub annotations: {err}"))
+                    })?;
+                eprintln!("Success: GitHub annotations generated.");
             }
             cli::OutputFormat::Gitlab => {
                 let path = output_plan

@@ -1,4 +1,5 @@
 pub mod console;
+pub mod github;
 pub mod gitlab_code_quality;
 pub mod json;
 pub mod summary;
@@ -10,6 +11,7 @@ use serde::Serialize;
 use crate::util::io::PieceWriter;
 
 pub use console::CliReportGenerator;
+pub use github::GithubReportGenerator;
 pub use gitlab_code_quality::GitlabReportGenerator;
 pub use json::JsonReportGenerator;
 pub use summary::SummaryReportGenerator;
@@ -70,6 +72,27 @@ pub fn format_threshold(threshold: f64) -> String {
         format!("{short}%")
     } else {
         format!("{threshold}%")
+    }
+}
+
+/// Joins sorted line numbers that follow each other into ranges of a first and a last line.
+fn line_ranges(lines: &[u32]) -> Vec<(u32, u32)> {
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for &line in lines {
+        match ranges.last_mut() {
+            Some((_, last)) if last.checked_add(1) == Some(line) => *last = line,
+            _ => ranges.push((line, line)),
+        }
+    }
+    ranges
+}
+
+/// Writes a range of `line_ranges` the way people do: `3` or `3-5`.
+fn format_line_range((first, last): (u32, u32)) -> String {
+    if first == last {
+        first.to_string()
+    } else {
+        format!("{first}-{last}")
     }
 }
 
