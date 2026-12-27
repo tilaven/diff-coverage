@@ -322,8 +322,8 @@ mod tests {
         );
 
         assert_eq!(store.files.len(), 3);
-        assert!(store.files["src/a/index.js"].is_covered(1));
-        assert!(!store.files["src/b/index.js"].is_covered(1));
+        assert!(store.get("src/a/index.js").expect("coverage").is_covered(1));
+        assert!(!store.get("src/b/index.js").expect("coverage").is_covered(1));
         assert!(store.files.contains_key("src/c/empty.js"));
     }
 
