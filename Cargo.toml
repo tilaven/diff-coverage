@@ -11,6 +11,7 @@ categories = ["development-tools::testing", "command-line-utilities"]
 
 [dependencies]
 clap = { version = "4.5.7", features = ["derive"] }
+memchr = "2.7.6"
 owo-colors = "4.0.0"
 quick-xml = "0.37.0"
 regex = "1.10.6"
