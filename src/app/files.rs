@@ -170,6 +170,11 @@ fn load_coverage_file(path: &Path, store: &mut CoverageStore) -> Result<(), Stri
         return Ok(());
     }
 
+    let lcov = coverage::lcov::LcovParser;
+    if try_parse_coverage(&lcov, path, store)? {
+        return Ok(());
+    }
+
     Err(format!(
         "No supported coverage parser matched the file {}",
         path.display()
