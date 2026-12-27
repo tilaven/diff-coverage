@@ -10,7 +10,8 @@ struct JsonReport<'a> {
     total_covered: usize,
     coverage_percent: f64,
     uncovered_files: Vec<UncoveredLines<'a>>,
-    files: Vec<FileCoverage<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    files: Option<Vec<FileCoverage<'a>>>,
 }
 
 #[derive(Serialize)]
@@ -28,16 +29,18 @@ struct FileCoverage<'a> {
     uncovered_lines: &'a [u32],
 }
 
-/// Needs a report that lists the covered lines.
-pub struct JsonReportGenerator;
+pub struct JsonReportGenerator {
+    /// Whether to list the covered files and lines too. Needs a report that lists them.
+    pub all_files: bool,
+}
 
 impl ReportGenerator for JsonReportGenerator {
     fn write_report(&self, report: &CoverageReport, out: &mut dyn Write) -> Result<(), String> {
-        write_json(&payload_for(report), out)
+        write_json(&payload_for(report, self.all_files), out)
     }
 }
 
-fn payload_for(report: &CoverageReport) -> JsonReport<'_> {
+fn payload_for(report: &CoverageReport, all_files: bool) -> JsonReport<'_> {
     let uncovered_files = report
         .uncovered_files
         .iter()
@@ -63,7 +66,7 @@ fn payload_for(report: &CoverageReport) -> JsonReport<'_> {
         total_covered: report.total_covered,
         coverage_percent: report.coverage_percent(),
         uncovered_files,
-        files: not_covered.chain(covered).collect(),
+        files: all_files.then(|| not_covered.chain(covered).collect()),
     }
 }
 
@@ -93,36 +96,37 @@ mod tests {
             skipped_files: Vec::new(),
         };
 
-        let mut out = Vec::new();
-        JsonReportGenerator
-            .write_report(&report, &mut out)
-            .expect("write report");
+        let write = |all_files| {
+            let mut out = Vec::new();
+            JsonReportGenerator { all_files }
+                .write_report(&report, &mut out)
+                .expect("write report");
+            let content = String::from_utf8(out).expect("utf8");
+            assert!(content.ends_with('\n'));
+            serde_json::from_str::<Value>(&content).expect("parse json")
+        };
+        let mut expected = json!({
+            "total_changed": 5,
+            "total_covered": 3,
+            "coverage_percent": 60.0,
+            "uncovered_files": [{"path": "src/foo.rs", "uncovered_lines": [2, 3]}],
+        });
+        assert_eq!(write(false), expected);
 
-        let content = String::from_utf8(out).expect("utf8");
-        assert!(content.ends_with('\n'));
-        let payload: Value = serde_json::from_str(&content).expect("parse json");
-        assert_eq!(
-            payload,
-            json!({
-                "total_changed": 5,
-                "total_covered": 3,
-                "coverage_percent": 60.0,
-                "uncovered_files": [{"path": "src/foo.rs", "uncovered_lines": [2, 3]}],
-                "files": [
-                    {
-                        "path": "src/foo.rs",
-                        "coverage_percent": 50.0,
-                        "covered_lines": [1, 4],
-                        "uncovered_lines": [2, 3],
-                    },
-                    {
-                        "path": "src/ok.rs",
-                        "coverage_percent": 100.0,
-                        "covered_lines": [7],
-                        "uncovered_lines": [],
-                    },
-                ],
-            })
-        );
+        expected["files"] = json!([
+            {
+                "path": "src/foo.rs",
+                "coverage_percent": 50.0,
+                "covered_lines": [1, 4],
+                "uncovered_lines": [2, 3],
+            },
+            {
+                "path": "src/ok.rs",
+                "coverage_percent": 100.0,
+                "covered_lines": [7],
+                "uncovered_lines": [],
+            },
+        ]);
+        assert_eq!(write(true), expected);
     }
 }
