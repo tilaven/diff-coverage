@@ -69,6 +69,7 @@ mod tests {
                 uncovered_lines: uncovered_lines.to_vec(),
                 covered_lines: 0,
                 changed_lines: uncovered_lines.len(),
+                covered_line_numbers: Vec::new(),
             }],
             covered_files: Vec::new(),
             skipped_files: Vec::new(),

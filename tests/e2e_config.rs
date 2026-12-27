@@ -149,3 +149,36 @@ fn e2e_config_keeps_arguments_that_are_not_utf8() {
         .expect("run diff-coverage");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
+
+#[test]
+fn e2e_config_json_all_files() {
+    let dir = TempDir::new("json_all_files");
+    dir.write("diff-coverage.toml", "output = \"json=out.json\"");
+    let run = |args: &[&str]| {
+        let inputs = ["cov.xml", "--diff-file", "a.diff"];
+        let output = dir.run(&[&inputs[..], args].concat());
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(!stderr(&output).contains("Warning"), "{}", stderr(&output));
+        std::fs::read_to_string(dir.0.join("out.json")).expect("read report")
+    };
+    assert!(!run(&[]).contains("\"files\""));
+    let with_option = run(&["--json-all-files"]);
+    assert!(with_option.contains("\"covered_lines\""), "{with_option}");
+
+    dir.write(
+        "diff-coverage.toml",
+        "output = \"json=out.json\"\njson-all-files = true",
+    );
+    assert_eq!(run(&[]), with_option);
+
+    // An option for an output that is not written is a mistake, but a setting is not.
+    run(&["--output", "summary"]);
+    let output = dir.run(&[
+        "cov.xml",
+        "--diff-file=a.diff",
+        "--output=summary",
+        "--json-all-files",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stderr(&output).contains("--json-all-files has no effect without --output json=PATH"));
+}

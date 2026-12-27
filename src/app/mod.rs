@@ -6,6 +6,8 @@ mod validation;
 
 use std::io::Write;
 
+use owo_colors::OwoColorize;
+
 use crate::coverage::Parsers;
 use crate::diff::types::ChangedFile;
 use crate::util::io::PieceWriter;
@@ -19,6 +21,13 @@ use reporting::write_reports;
 use validation::{validate_fail_under, validate_output_requirements};
 
 pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
+    for (option, output) in &options.unused_options {
+        eprintln!(
+            "{} {option} has no effect without {output}",
+            "Warning:".yellow().bold()
+        );
+    }
+
     let diff_file = options.diff_file;
     let coverage_paths = options.coverage_paths;
     let fail_under = options.fail_under;
@@ -49,12 +58,14 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
                 &coverage,
                 treat_missing_as_uncovered,
                 &skip_coverage_paths,
+                options.json_all_files && output_plan.order().contains(&cli::OutputFormat::Json),
             )
             .map_err(|err| AppError::usage(err.to_string()))?;
             write_reports(
                 &report,
                 &output_plan,
                 options.annotation_level,
+                options.json_all_files,
                 options.show_uncovered,
             )?;
 
