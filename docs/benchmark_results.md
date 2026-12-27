@@ -1,10 +1,52 @@
-# Diff-cover benchmark comparison
+# Benchmark results
+
+## 0.7.0, December 2026
+
+- Tools: diff-coverage 0.7.0 and 0.6.1 (own release builds, x86_64 Linux with glibc), diff_cover 12.0.0 on Python 3.13
+- Machine: virtual machine with 4 CPUs (Intel Xeon, 2.30 GHz) and 16 GB of memory
+- Every tool read a ready diff file and Cobertura reports and printed its default console report to `/dev/null`
+- The data is generated. All three tools found the same uncovered lines in each benchmark
+- Peak memory is the maximum resident set size. CPU time can be higher than wall time, because 0.7.0 uses several threads for large input
+
+### Pull request with 100 files
+
+Input: diff of 1.4 MB (59,900 lines), one report of 1.5 MB (36,803 lines)
+
+| Tool | Runs | Wall time median | min | max | CPU time median | Peak memory median | max |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| diff-coverage 0.7.0 | 100 | 2.9 ms | 2.7 ms | 3.4 ms | 3.8 ms | 3.9 MB | 4.0 MB |
+| diff-coverage 0.6.1 | 100 | 12 ms | 12 ms | 20 ms | 12 ms | 4.0 MB | 4.1 MB |
+| diff_cover 12.0.0 | 20 | 202 ms | 194 ms | 427 ms | 202 ms | 54.0 MB | 54.4 MB |
+
+### Very large diff, one report
+
+Input: diff of 41 MB (1,797,000 lines, 3,000 files), one report of 44 MB (1,104,006 lines)
+
+| Tool | Runs | Wall time median | min | max | CPU time median | Peak memory median | max |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| diff-coverage 0.7.0 | 100 | 46 ms | 44 ms | 60 ms | 71 ms | 7.9 MB | 8.1 MB |
+| diff-coverage 0.6.1 | 100 | 332 ms | 320 ms | 347 ms | 332 ms | 17.0 MB | 17.1 MB |
+| diff_cover 12.0.0 | 5 | 9.8 s | 9.7 s | 10.2 s | 9.8 s | 781 MB | 781 MB |
+
+### Very large diff, 50 reports
+
+Input: the same diff, 50 reports of 0.88 MB (22,086 lines) each
+
+| Tool | Runs | Wall time median | min | max | CPU time median | Peak memory median | max |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| diff-coverage 0.7.0 | 100 | 39 ms | 37 ms | 47 ms | 74 ms | 8.7 MB | 8.9 MB |
+| diff-coverage 0.6.1 | 100 | 331 ms | 319 ms | 358 ms | 331 ms | 17.0 MB | 17.2 MB |
+| diff_cover 12.0.0 | 5 | 10.4 s | 10.3 s | 10.7 s | 10.4 s | 781 MB | 781 MB |
+
+## Older results
+
+From an earlier version of diff-coverage ("Rust") and of diff_cover ("Python"), with other data on another machine. Do not compare them with the numbers above.
 
 Benchmarks were run as one‑time AWS Fargate tasks on a 4‑vCPU, 16‑GB Linux (x86_64) environment.
 
 Parsed GNU time output from .log files under `coverage-download/`. Percentiles use linear interpolation.
 
-## Benchmark 1
+### Benchmark 1
 - Python logs: 100 files
 - Rust logs: 106 files
 - Git diff file: 40MB size and 1,808,684 lines long
@@ -90,7 +132,7 @@ Parsed GNU time output from .log files under `coverage-download/`. Percentiles u
 | p95 | 655989.60 | 23359.00 | 28.08x | 96.44% |
 | p99 | 656036.00 | 23375.60 | 28.06x | 96.44% |
 
-## Benchmark 2
+### Benchmark 2
 - Python logs: 101 files
 - Rust logs: 100 files
 - Git diff file: 40MB size and 1,808,684 lines long

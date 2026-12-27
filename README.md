@@ -57,31 +57,23 @@ Coverage reports can be in the Cobertura, Clover, JaCoCo or LCOV format. The for
 
 ## Performance highlights
 
-### Benchmark 1
+diff-coverage 0.7.0 compared with its previous version and with the Python tool
+[diff_cover](https://github.com/Bachmann1234/diff-cover) 12.0.0:
 
-- Git diff file: 40MB size and 1,808,684 lines long
-- Coverage file: 46MB size and 1,115,971 lines long
+| Wall time (median) | 0.7.0 | 0.6.1 | diff_cover | 0.7.0 vs. diff_cover |
+|---|---:|---:|---:|---:|
+| Pull request with 100 files | **2.9 ms** | 12 ms | 202 ms | 71× |
+| Very large diff, one report | **46 ms** | 332 ms | 9.8 s | 215× |
+| Very large diff, 50 reports | **39 ms** | 331 ms | 10.4 s | 267× |
 
-| Metric | Rust | Python | Improvement (Python / Rust) |
-|---|---:|---:|---:|
-| Mean wall time | 2.47s | 108.23s | 43.90× |
-| Max wall time | 3.66s | 109.74s | 29.98× |
-| Mean peak RSS | 22.66 MB | 640.37 MB | 28.26× |
-| Max peak RSS | 22.84 MB | 640.66 MB | 28.05× |
+| Peak memory (median) | 0.7.0 | 0.6.1 | diff_cover | 0.7.0 vs. diff_cover |
+|---|---:|---:|---:|---:|
+| Pull request with 100 files | **3.9 MB** | 4.0 MB | 54.0 MB | 14× |
+| Very large diff, one report | **7.9 MB** | 17.0 MB | 781 MB | 99× |
+| Very large diff, 50 reports | **8.7 MB** | 17.0 MB | 781 MB | 90× |
 
-### Benchmark 2
-
-- Git diff file: 40MB size and 1,808,684 lines long
-- 50 coverage files: each 620KB size and 24,116 lines long
-
-| Metric | Rust | Python | Improvement (Python / Rust) |
-|---|---:|---:|---:|
-| Mean wall time | 2.10s | 227.24s | 108.24× |
-| Max wall time | 4.11s | 240.35s | 58.48× |
-| Mean peak RSS | 22.69 MB | 494.35 MB | 21.78× |
-| Max peak RSS | 22.84 MB | 494.64 MB | 21.65× |
-
-*Peak RSS shown in MB (kB ÷ 1024).*  
+The very large diff has 41 MB and 3,000 files, its coverage 44 MB. All three tools found the same uncovered lines.
+Measured with generated data on 4 CPUs; your numbers will differ.  
 [Full benchmark results](docs/benchmark_results.md)
 
 ## Installation
