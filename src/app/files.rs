@@ -6,25 +6,60 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use owo_colors::OwoColorize;
 
+use crate::coverage::store::CoverageStore;
 use crate::coverage::CoverageParser;
+use crate::diff::types::ChangedFile;
 use crate::util::io::BUFFER_SIZE;
 use crate::{coverage, diff};
 
-pub(crate) fn load_changed_files(path: &Path) -> Result<Vec<diff::types::ChangedFile>, String> {
-    let file = std::fs::File::open(path).map_err(|err| err.to_string())?;
-    let reader = std::io::BufReader::with_capacity(BUFFER_SIZE, file);
-    diff::git::parse_unified_diff(reader).map_err(|err| err.to_string())
+/// Reads the diff and the reports, at the same time if the diff is large.
+pub(crate) fn load_diff_and_reports(
+    diff_file: &Path,
+    coverage_files: &[PathBuf],
+) -> Result<(Vec<ChangedFile>, CoverageStore), String> {
+    if !is_worth_a_thread(diff_file) {
+        let changed = load_changed_files(diff_file)?;
+        return Ok((changed, load_coverage_files(coverage_files)?));
+    }
+    std::thread::scope(|scope| {
+        let diff_thread =
+            std::thread::Builder::new().spawn_scoped(scope, || load_changed_files(diff_file));
+        let Ok(diff_thread) = diff_thread else {
+            let changed = load_changed_files(diff_file)?;
+            return Ok((changed, load_coverage_files(coverage_files)?));
+        };
+        let coverage = load_coverage_files(coverage_files);
+        // An error in the diff comes first, as if the reports were read after it.
+        let changed = diff_thread
+            .join()
+            .unwrap_or_else(|panic| resume_unwind(panic))?;
+        Ok((changed, coverage?))
+    })
 }
 
-/// Each thread has to have this many bytes of reports to read, or starting it
-/// takes longer than it saves.
+/// Whether the diff is a large file. A pipe is not: what writes it may write a report next.
+fn is_worth_a_thread(diff_file: &Path) -> bool {
+    std::fs::metadata(diff_file)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() >= MIN_BYTES_PER_THREAD)
+        && std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() > 1)
+}
+
+pub(crate) fn load_changed_files(path: &Path) -> Result<Vec<ChangedFile>, String> {
+    let read = || {
+        let file = std::fs::File::open(path).map_err(|err| err.to_string())?;
+        let reader = std::io::BufReader::with_capacity(BUFFER_SIZE, file);
+        diff::git::parse_unified_diff(reader).map_err(|err| err.to_string())
+    };
+    read().map_err(|err| format!("Failed to parse diff file {}: {err}", path.display()))
+}
+
+/// Each thread has to have this many bytes to read, or starting it takes longer
+/// than it saves.
 const MIN_BYTES_PER_THREAD: u64 = 1024 * 1024;
 /// Every thread collects a store of its own, so more of them need more memory.
 const MAX_THREADS: usize = 4;
 
-pub(crate) fn load_coverage_files(
-    paths: &[PathBuf],
-) -> Result<coverage::store::CoverageStore, String> {
+pub(crate) fn load_coverage_files(paths: &[PathBuf]) -> Result<CoverageStore, String> {
     // Symlinks and overlapping arguments can lead to the same file again.
     let mut identities = HashSet::new();
     let files: Vec<&Path> = paths
@@ -58,14 +93,11 @@ fn thread_count(files: &[&Path]) -> usize {
 }
 
 /// Reads the files on the current thread and `threads - 1` others.
-fn read_with_threads(
-    files: &[&Path],
-    threads: usize,
-) -> Result<coverage::store::CoverageStore, String> {
+fn read_with_threads(files: &[&Path], threads: usize) -> Result<CoverageStore, String> {
     let next = AtomicUsize::new(0);
     // Reads files until none is left. An error comes with the index of its file.
     let read_files = || {
-        let mut store = coverage::store::CoverageStore::default();
+        let mut store = CoverageStore::default();
         loop {
             let index = next.fetch_add(1, Ordering::Relaxed);
             let Some(file) = files.get(index) else {
@@ -95,7 +127,7 @@ fn read_with_threads(
         results
     });
 
-    let mut merged = coverage::store::CoverageStore::default();
+    let mut merged = CoverageStore::default();
     let mut first_error: Option<(usize, String)> = None;
     for result in results {
         match result {
@@ -116,10 +148,7 @@ fn read_with_threads(
     }
 }
 
-fn load_coverage_file(
-    path: &Path,
-    store: &mut coverage::store::CoverageStore,
-) -> Result<(), String> {
+fn load_coverage_file(path: &Path, store: &mut CoverageStore) -> Result<(), String> {
     let cobertura = coverage::cobertura::CoberturaParser;
     if try_parse_coverage(&cobertura, path, store)? {
         return Ok(());
@@ -139,7 +168,7 @@ fn load_coverage_file(
 fn try_parse_coverage<P: CoverageParser>(
     parser: &P,
     path: &Path,
-    store: &mut coverage::store::CoverageStore,
+    store: &mut CoverageStore,
 ) -> Result<bool, String> {
     let mut file = std::fs::File::open(path)
         .map_err(|err| format!("Failed to read coverage file {}: {err}", path.display()))?;
@@ -275,7 +304,10 @@ fn links_to_itself(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{load_coverage_files, read_with_threads, thread_count, MIN_BYTES_PER_THREAD};
+    use super::{
+        load_coverage_files, load_diff_and_reports, read_with_threads, thread_count,
+        MIN_BYTES_PER_THREAD,
+    };
     use std::path::{Path, PathBuf};
 
     /// A scratch directory, removed on drop.
@@ -317,6 +349,32 @@ mod tests {
 
     fn as_paths(files: &[PathBuf]) -> Vec<&Path> {
         files.iter().map(PathBuf::as_path).collect()
+    }
+
+    #[test]
+    fn reads_small_and_large_diffs_the_same() {
+        let dir = TempDir::new("inputs");
+        let reports = [dir.write("a.xml", &report(1))];
+        let broken = [dir.write("broken.xml", "<coverage>")];
+        let comment = "#".repeat(MIN_BYTES_PER_THREAD as usize);
+        for padding in ["", &comment] {
+            let text = format!("{padding}\n+++ b/shared.rs\n@@ -0,0 +1 @@\n+a\n");
+            let diff = dir.write("a.diff", &text);
+            let (changed, store) = load_diff_and_reports(&diff, &reports).expect("inputs");
+            assert_eq!(changed.len(), 1);
+            assert_eq!(changed[0].changed_lines, [1]);
+            assert!(store
+                .file_coverage("shared.rs")
+                .is_ok_and(|file| file.is_some()));
+
+            let error = load_diff_and_reports(&diff, &broken).err().expect("error");
+            assert!(error.contains("broken.xml"), "{error}");
+
+            // With two errors, the one in the diff is reported.
+            let diff = dir.write("b.diff", &format!("{padding}\nno diff\n"));
+            let error = load_diff_and_reports(&diff, &broken).err().expect("error");
+            assert!(error.starts_with("Failed to parse diff file"), "{error}");
+        }
     }
 
     #[test]
