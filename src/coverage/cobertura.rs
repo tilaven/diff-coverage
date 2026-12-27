@@ -18,7 +18,10 @@ impl CoverageParser for CoberturaParser {
     }
 
     fn parse<R: Read>(&self, reader: R, sink: &mut dyn CoverageSink) -> Result<()> {
-        let mut xml = Reader::from_reader(BufReader::new(reader));
+        let mut xml = Reader::from_reader(BufReader::with_capacity(
+            crate::util::io::BUFFER_SIZE,
+            reader,
+        ));
         xml.config_mut().trim_text(true);
         let mut buf = Vec::new();
         let mut current_file: Option<String> = None;

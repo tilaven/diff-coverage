@@ -4,6 +4,10 @@ mod output;
 mod reporting;
 mod validation;
 
+use std::io::{BufWriter, Write};
+
+use crate::diff::types::ChangedFile;
+use crate::util::io::BUFFER_SIZE;
 use crate::{cli, coverage};
 use error::AppError;
 use files::{collect_coverage_files, load_changed_files, load_coverage_files};
@@ -63,9 +67,9 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
                 ))
             })?;
 
-            for file in changed {
-                println!("{}: {:?}", file.path, file.changed_lines);
-            }
+            // Fails the way `println!` does, which would write every line on its own.
+            print_changed_files(&changed)
+                .unwrap_or_else(|err| panic!("failed printing to stdout: {err}"));
         }
         (None, false) => {
             return Err(AppError::usage("coverage path(s) require --diff-file"));
@@ -76,4 +80,12 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
     }
 
     Ok(())
+}
+
+fn print_changed_files(files: &[ChangedFile]) -> std::io::Result<()> {
+    let mut out = BufWriter::with_capacity(BUFFER_SIZE, std::io::stdout().lock());
+    for file in files {
+        writeln!(out, "{}: {:?}", file.path, file.changed_lines)?;
+    }
+    out.flush()
 }
