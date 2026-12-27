@@ -128,7 +128,8 @@ fn html_report_has_the_escaped_code() {
         2,
         "{report}"
     );
-    assert!(report.contains("x2 = &quot;&lt;`2`&gt;&quot;"), "{report}");
+    let code = "x2 = <span class=\"string\">&quot;&lt;`2`&gt;&quot;</span>";
+    assert!(report.contains(code), "{report}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

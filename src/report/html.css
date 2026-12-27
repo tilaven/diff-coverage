@@ -4,6 +4,9 @@
   --border: light-dark(#d1d9e0, #3d444d);
   --uncovered: light-dark(#ffebe9, #4a2023);
   --uncovered-edge: light-dark(#cf222e, #f85149);
+  --keyword: light-dark(#cf222e, #ff7b72);
+  --string: light-dark(#0a3069, #a5d6ff);
+  --constant: light-dark(#0550ae, #79c0ff);
   --covered: light-dark(#e6ffec, #12361f);
   --covered-edge: light-dark(#1a7f37, #3fb950);
 }
@@ -42,4 +45,7 @@ code { display: block; width: max-content; min-width: 100%; }
   text-align: right;
   user-select: none;
 }
-.muted { color: var(--muted); }
+.keyword { color: var(--keyword); }
+.string { color: var(--string); }
+.constant { color: var(--constant); }
+.comment, .muted { color: var(--muted); }
