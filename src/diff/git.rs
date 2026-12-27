@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, BufRead};
@@ -93,6 +94,9 @@ pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedF
     // Where each path is in `files`, and where the file being read is.
     let mut places: HashMap<String, usize> = HashMap::new();
     let mut current: Option<usize> = None;
+    // The changed lines of the file being read. They go to `files` in one piece when it
+    // ends, so that not every list has to grow step by step.
+    let mut changed_lines: Vec<u32> = Vec::new();
     // What the header of the file being read says about its old side (from
     // `--- `, else the start of `diff --git`), and its new name where a header
     // line gives it without a prefix.
@@ -109,12 +113,43 @@ pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedF
     let mut lines = Lines::new(reader);
 
     while let Some(bytes) = lines.next()? {
+        // Nearly all lines are in hunks with one old side, where the first byte
+        // says it all. This does the same as the code for any hunk below, faster.
+        if let [old_left] = &mut old_left[..] {
+            if new_left > 0 || *old_left > 0 {
+                match bytes {
+                    // An empty line had its trailing space stripped.
+                    [b' ', ..] | b"\n" | b"\r\n" => {
+                        *old_left = old_left.saturating_sub(1);
+                        new_line = new_line.saturating_add(1);
+                        new_left = new_left.saturating_sub(1);
+                        continue;
+                    }
+                    [b'+', ..] => {
+                        if current.is_some() {
+                            changed_lines.push(new_line);
+                        }
+                        new_line = new_line.saturating_add(1);
+                        new_left = new_left.saturating_sub(1);
+                        continue;
+                    }
+                    [b'-', ..] => {
+                        *old_left = old_left.saturating_sub(1);
+                        continue;
+                    }
+                    [b'\\', ..] => continue,
+                    // The hunk is shorter than its header says, see below.
+                    _ => {}
+                }
+            }
+        }
+
         let end = bytes
             .strip_suffix(b"\n")
             .map_or(bytes, |line| line.strip_suffix(b"\r").unwrap_or(line));
 
-        // Most lines are in hunks. They are read as bytes, because only the
-        // columns at their start matter.
+        // Lines in hunks are read as bytes, because only the columns at their
+        // start matter.
         if new_left > 0 || old_left.iter().any(|&left| left > 0) {
             // "\ No newline at end of file"
             if end.starts_with(b"\\") {
@@ -137,10 +172,9 @@ pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedF
                     // In a merge, a line counts only if no parent has it (`++`):
                     // the others were changed by the commits of one side, and
                     // the combined diff shows just some of those.
-                    if columns.len() == old_left.len() && columns.iter().all(|&c| c == b'+') {
-                        if let Some(place) = current {
-                            files[place].changed_lines.push(new_line);
-                        }
+                    let is_new = columns.iter().all(|&column| column == b'+');
+                    if is_new && columns.len() == old_left.len() && current.is_some() {
+                        changed_lines.push(new_line);
                     }
                     new_line = new_line.saturating_add(1);
                     new_left = new_left.saturating_sub(1);
@@ -150,6 +184,20 @@ pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedF
             // The hunk is shorter than its header says.
             old_left.clear();
             new_left = 0;
+        }
+
+        if end.starts_with(b"@@") {
+            is_diff = true;
+            if current.is_some() {
+                // After the ranges comes a source line, in whatever encoding it uses.
+                let line = match std::str::from_utf8(end) {
+                    Ok(line) => Cow::Borrowed(line),
+                    Err(_) => String::from_utf8_lossy(end),
+                };
+                (new_line, new_left) = parse_hunk_header(&line, &mut old_left)
+                    .ok_or_else(|| DiffParseError::InvalidHunkHeader(line.to_string()))?;
+            }
+            continue;
         }
 
         // A diff quotes source files byte for byte, in whatever encoding they use.
@@ -200,11 +248,14 @@ pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedF
         }
 
         if let Some(header) = line.strip_prefix("+++ ") {
+            if let Some(place) = current.take() {
+                files[place].changed_lines.extend_from_slice(&changed_lines);
+                changed_lines.clear();
+            }
             let path = header_path(header);
             let old_name = old_name.take();
             let exact_name = exact_name.take();
             if path == "/dev/null" {
-                current = None;
                 continue;
             }
 
@@ -224,17 +275,11 @@ pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedF
                 files.len() - 1
             });
             current = Some(place);
-            continue;
         }
+    }
 
-        if line.starts_with("@@") {
-            if current.is_none() {
-                continue;
-            }
-
-            (new_line, new_left) = parse_hunk_header(&line, &mut old_left)
-                .ok_or_else(|| DiffParseError::InvalidHunkHeader(line.to_string()))?;
-        }
+    if let Some(place) = current {
+        files[place].changed_lines.extend_from_slice(&changed_lines);
     }
 
     if !blank && !is_diff {
@@ -352,33 +397,50 @@ fn unquote(quoted: &str) -> Option<String> {
 /// `@` and `-` range for each extra parent. Stores the line count of each old
 /// side in `old_counts` and returns the start and line count of the new side.
 fn parse_hunk_header(line: &str, old_counts: &mut Vec<u32>) -> Option<(u32, u32)> {
-    let ats = line.bytes().take_while(|&byte| byte == b'@').count();
-    let body = line[ats..].strip_prefix(' ')?;
-    // The closing `@@` needs no check: it does not parse as a range.
-    let mut parts = body.split_whitespace();
-    old_counts.clear();
-    for _ in 1..ats {
-        old_counts.push(parse_range(parts.next()?, '-')?.1);
-    }
-    parse_range(parts.next()?, '+')
-}
-
-fn parse_range(part: &str, prefix: char) -> Option<(u32, u32)> {
-    let part = part.strip_prefix(prefix)?;
-    let mut iter = part.split(',');
-    let start = iter.next()?;
-    let start: u32 = start.parse().ok()?;
-    let count = match iter.next() {
-        Some(value) => value.parse().ok()?,
-        None => 1,
-    };
-    if start == 0 && count == 0 {
-        return Some((start, count));
-    }
-    if start == 0 {
+    let mut rest = line.trim_start_matches('@');
+    let ats = line.len() - rest.len();
+    if !rest.starts_with(' ') {
         return None;
     }
+    // The closing `@@` needs no check: it does not parse as a range.
+    old_counts.clear();
+    for _ in 1..ats {
+        let (_, count, after) = parse_range(rest, '-')?;
+        old_counts.push(count);
+        rest = after;
+    }
+    let (start, count, _) = parse_range(rest, '+')?;
     Some((start, count))
+}
+
+/// Reads the range at the start of `text`, after any white space. Returns its
+/// start, its line count and the text after it.
+fn parse_range(text: &str, prefix: char) -> Option<(u32, u32, &str)> {
+    let text = text.trim_start().strip_prefix(prefix)?;
+    let (start, rest) = parse_number(text)?;
+    let (count, rest) = match rest.strip_prefix(',') {
+        Some(text) => parse_number(text)?,
+        None => (1, rest),
+    };
+    if start == 0 && count != 0 {
+        return None;
+    }
+    // The range ends at white space. Only more numbers may come before that.
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    if end > 0 && !rest.starts_with(',') {
+        return None;
+    }
+    Some((start, count, &rest[end..]))
+}
+
+/// Reads the number at the start of `text`. Returns it and the text after it.
+fn parse_number(text: &str) -> Option<(u32, &str)> {
+    let end = text
+        .bytes()
+        // `parse` accepts a plus sign too.
+        .position(|byte| !byte.is_ascii_digit() && byte != b'+')
+        .unwrap_or(text.len());
+    Some((text[..end].parse().ok()?, &text[end..]))
 }
 
 #[cfg(test)]
@@ -833,6 +895,22 @@ new file mode 100644
     }
 
     #[test]
+    fn stripped_lines_in_hunk_are_context() {
+        // They count for both sides, so the hunk ends before `+b`.
+        for line in ["\n", "\r\n", " \r\n", " "] {
+            let diff = format!("+++ b/a.c\n@@ -1 +1,2 @@\n+a\n{line}");
+            assert_eq!(parse(&diff), [("a.c".into(), vec![1])], "{line:?}");
+            let diff = format!("{diff}\n+b\n");
+            assert_eq!(parse(&diff), [("a.c".into(), vec![1])], "{line:?}");
+        }
+        // At the end of the input, a lone `\r` is not a line end.
+        assert_eq!(
+            parse("+++ b/a.c\n@@ -1 +1,2 @@\n+a\n\r"),
+            [("a.c".into(), vec![1])]
+        );
+    }
+
+    #[test]
     fn combined_hunk_checks_every_column() {
         // In the second column an invalid byte ends the hunk, after it not.
         let diff = b"+++ b/x\n@@@ -1,9 -1,9 +1,9 @@@\n++\xff\n+\n\\ \xff\n++b\n+\xff\n++c\n";
@@ -1029,6 +1107,18 @@ new file mode 100644
             ("@@ -1 +1@@", false),
             ("@@ -1 +1", true),
             ("@@  -1\t+1\u{a0}@@", true),
+            ("@@ -1 +1x @@", false),
+            ("@@ -1+1 @@", false),
+            ("@@ -1,2 +1,2x @@", false),
+            ("@@ -1, +1 @@", false),
+            ("@@ -1 +,1 @@", false),
+            ("@@ -1 +4294967296 @@", false),
+            ("@@ -1 +0,1 @@", false),
+            ("@@ -1 +0,0 @@", true),
+            ("@@ -1 ++1,+2 @@", true),
+            ("@@ -1 +1+1 @@", false),
+            ("@@ -1,2,x +1,2,, @@", true),
+            ("@@-1 +1 @@", false),
         ] {
             let diff = format!("+++ b/x\n{header}\n");
             let result = parse_unified_diff(Cursor::new(diff));
