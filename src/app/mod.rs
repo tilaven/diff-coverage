@@ -4,10 +4,10 @@ mod output;
 mod reporting;
 mod validation;
 
-use std::io::{BufWriter, Write};
+use std::io::Write;
 
 use crate::diff::types::ChangedFile;
-use crate::util::io::BUFFER_SIZE;
+use crate::util::io::PieceWriter;
 use crate::{cli, coverage};
 use error::AppError;
 use files::{collect_coverage_files, load_changed_files, load_diff_and_reports};
@@ -72,7 +72,7 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
 }
 
 fn print_changed_files(files: &[ChangedFile]) -> std::io::Result<()> {
-    let mut out = BufWriter::with_capacity(BUFFER_SIZE, std::io::stdout().lock());
+    let mut out = PieceWriter::new(std::io::stdout().lock());
     for file in files {
         writeln!(out, "{}: {:?}", file.path, file.changed_lines)?;
     }

@@ -3,11 +3,11 @@ pub mod gitlab_code_quality;
 pub mod json;
 pub mod summary;
 
-use std::io::{BufWriter, Write};
+use std::io::Write;
 
 use serde::Serialize;
 
-use crate::util::io::BUFFER_SIZE;
+use crate::util::io::PieceWriter;
 
 pub use console::CliReportGenerator;
 pub use gitlab_code_quality::GitlabReportGenerator;
@@ -48,7 +48,7 @@ impl CoverageReport {
 
 /// Writes a value as indented JSON with a final line end, without holding all of it in memory.
 fn write_json<T: Serialize>(value: &T, out: &mut dyn Write) -> Result<(), String> {
-    let mut out = BufWriter::with_capacity(BUFFER_SIZE, out);
+    let mut out = PieceWriter::new(out);
     serde_json::to_writer_pretty(&mut out, value).map_err(|err| err.to_string())?;
     writeln!(out)
         .and_then(|()| out.flush())

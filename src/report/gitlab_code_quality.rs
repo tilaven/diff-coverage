@@ -1,82 +1,68 @@
 use std::io::Write;
 
-use serde::{Serialize, Serializer};
-
-use super::{write_json, CoverageReport, ReportGenerator};
+use super::{CoverageReport, ReportGenerator, UncoveredFile};
+use crate::util::io::PieceWriter;
 
 pub struct GitlabReportGenerator;
 
-#[derive(Serialize)]
-struct CodeQualityIssue<'a> {
-    description: String,
-    check_name: &'static str,
-    fingerprint: String,
-    severity: &'static str,
-    location: IssueLocation<'a>,
-}
-
-#[derive(Serialize)]
-struct IssueLocation<'a> {
-    path: &'a str,
-    lines: IssueLines,
-}
-
-#[derive(Serialize)]
-struct IssueLines {
-    begin: u32,
-    end: u32,
-}
-
-/// The issues of a report as a JSON list. They are made one by one while they are written,
-/// because a large diff can have hundreds of thousands of them.
-struct Issues<'a>(&'a CoverageReport);
-
-impl Serialize for Issues<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.0.uncovered_files.iter().flat_map(|file| {
-            file.uncovered_lines
-                .iter()
-                .map(|&line| issue_for(&file.path, line))
-        }))
-    }
-}
-
-fn issue_for(path: &str, line: u32) -> CodeQualityIssue<'_> {
-    CodeQualityIssue {
-        description: format!("Uncovered changed line {line}."),
-        check_name: "uncovered-changed-line",
-        fingerprint: fingerprint_for(path, line),
-        severity: "minor",
-        location: IssueLocation {
-            path,
-            lines: IssueLines {
-                begin: line,
-                end: line,
-            },
-        },
-    }
-}
-
 impl ReportGenerator for GitlabReportGenerator {
     fn write_report(&self, report: &CoverageReport, out: &mut dyn Write) -> Result<(), String> {
-        write_json(&Issues(report), out)
+        let mut out = PieceWriter::new(out);
+        write_issues(&report.uncovered_files, &mut out)
+            .and_then(|()| out.flush())
+            .map_err(|err| err.to_string())
     }
 }
 
-/// FNV-1a 64 of the path, a NUL and the line. Written out here because GitLab
-/// compares fingerprints between runs, so they must not change with the toolchain.
-fn fingerprint_for(path: &str, line: u32) -> String {
-    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0100_0000_01b3;
+/// Writes one issue per uncovered line as a JSON list.
+///
+/// A large diff can have hundreds of thousands of issues that differ in a few places only.
+/// So the text around those is written here instead of by `serde_json`, which would take
+/// every name and value on its own.
+fn write_issues(files: &[UncoveredFile], out: &mut impl Write) -> std::io::Result<()> {
+    write!(out, "[")?;
+    let mut separator = "";
+    for file in files {
+        // With its quotes, and escaped where needed.
+        let path = serde_json::to_string(&file.path)?;
+        let path_hash = fnv1a(FNV_OFFSET_BASIS, file.path.bytes().chain([0]));
+        for line in &file.uncovered_lines {
+            // GitLab compares fingerprints between runs, so they must never change.
+            let fingerprint = fnv1a(path_hash, line.to_string().bytes());
+            write!(
+                out,
+                r#"{separator}
+  {{
+    "description": "Uncovered changed line {line}.",
+    "check_name": "uncovered-changed-line",
+    "fingerprint": "{fingerprint:016x}",
+    "severity": "minor",
+    "location": {{
+      "path": {path},
+      "lines": {{
+        "begin": {line},
+        "end": {line}
+      }}
+    }}
+  }}"#
+            )?;
+            separator = ",";
+        }
+    }
+    // An empty list is written as `[]`.
+    let end = if separator.is_empty() { "]" } else { "\n]" };
+    writeln!(out, "{end}")
+}
 
-    let hash = path
-        .bytes()
-        .chain([0])
-        .chain(line.to_string().bytes())
-        .fold(OFFSET_BASIS, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(PRIME)
-        });
-    format!("{hash:016x}")
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// Continues an FNV-1a 64 hash with more bytes. Written out here because the hashes of the
+/// standard library may change with the toolchain.
+fn fnv1a(hash: u64, bytes: impl Iterator<Item = u8>) -> u64 {
+    const PRIME: u64 = 0x0100_0000_01b3;
+    bytes.fold(hash, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(PRIME)
+    })
 }
 
 #[cfg(test)]
