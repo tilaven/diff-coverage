@@ -115,8 +115,9 @@ impl Record {
         }
     }
 
-    /// Some tools do not write a `DA:` for every line. What is known about the branches
-    /// and functions on a line then says whether it ran.
+    /// Some tools do not write a `DA:` for every line. What is known about the branches on
+    /// a line then says whether it ran. Functions are used only for a file without any `DA:`,
+    /// because coverage.py lets a function start at its docstring, which is not code.
     fn finish(mut self, sink: &mut dyn CoverageSink) {
         for (line, hits) in self.lines.iter().zip(&self.hits) {
             let misses_branch = self
@@ -135,9 +136,11 @@ impl Record {
             let is_covered = branches.any_taken && (may_miss || !branches.any_missed);
             sink.on_line(self.file, *line, u32::from(is_covered));
         }
-        for (line, hits) in self.functions.values() {
-            if !has_line(line) && !self.branches.contains_key(line) {
-                sink.on_line(self.file, *line, *hits);
+        if self.lines.is_empty() {
+            for (line, hits) in self.functions.values() {
+                if !self.branches.contains_key(line) {
+                    sink.on_line(self.file, *line, *hits);
+                }
             }
         }
     }
@@ -408,14 +411,21 @@ mod tests {
     }
 
     #[test]
-    fn uses_functions_of_lines_without_other_data() {
+    fn uses_functions_of_a_file_without_lines() {
         let lines = "FN:1,main\nFN:2,9,f(int, int)\nFN:3,g\nFN:4,h\nFN:5,i\nFN:5,j\n\
                      FNDA:1,main\nFNDA:2,f(int, int)\nFNDA:3,g\nFNDA:4,h\nFNDA:1,i\nFNDA:0,j\n\
-                     FNDA:1,unknown\nBRDA:4,0,0,0\nDA:3,0";
+                     FNDA:1,unknown\nBRDA:4,0,0,0";
         assert_eq!(
             parse_record(lines),
-            Ok((vec![1, 2, 3, 4, 5], vec![1, 2, 5]))
+            Ok((vec![1, 2, 3, 4, 5], vec![1, 2, 3, 5]))
         );
+    }
+
+    #[test]
+    fn ignores_functions_of_a_file_with_lines() {
+        // coverage.py writes this for a function with a docstring on line 2.
+        let lines = "DA:1,1\nDA:3,0\nFN:2,3,f\nFNDA:0,f";
+        assert_eq!(parse_record(lines), Ok((vec![1, 3], vec![1])));
     }
 
     #[test]
