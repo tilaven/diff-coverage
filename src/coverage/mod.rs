@@ -19,8 +19,9 @@ pub trait CoverageParser {
 }
 
 pub trait CoverageSink {
-    fn on_file(&mut self, file_path: &str);
-    fn on_line(&mut self, file_path: &str, line: u32, hits: u32);
+    /// Adds a file, if it is new, and returns the number that `on_line` takes for it.
+    fn on_file(&mut self, file_path: &str) -> usize;
+    fn on_line(&mut self, file: usize, line: u32, hits: u32);
 }
 
 #[derive(PartialEq)]
@@ -105,25 +106,38 @@ pub(crate) type Line = Option<(u32, u32)>;
 /// way and are complete in the buffer. This is only a shortcut: it stops before anything
 /// else, and quick-xml continues from there.
 ///
+/// Returns true if it stopped before a `<line ...>` that has an end tag. That line was passed
+/// to `on_line` too, but its tag is left to quick-xml, which has to match the end tag. The
+/// caller must not record it again.
+///
 /// Call it only after a start, end or empty tag. Then quick-xml has read up to the `>`;
 /// after a text it has already taken the next `<`. `xml` has to trim text, because the
 /// white space after a tag is skipped whatever follows it.
 pub(crate) fn read_plain_lines<R: Read>(
     xml: &mut Reader<BufReader<R>>,
-    read_attributes: impl Fn(&[u8]) -> Option<Line>,
+    read_attributes: impl Fn(&[u8]) -> Option<(Line, &[u8])>,
     mut on_line: impl FnMut(u32, u32),
-) {
+) -> bool {
     let mut stream = xml.stream();
     let buffer = stream.get_ref().buffer();
     let mut rest = skip_white_space(buffer);
-    while let Some((line, after)) = read_plain_line(rest, &read_attributes) {
+    let mut at_start_tag = false;
+    while !at_start_tag {
+        let Some((line, end)) = rest.strip_prefix(b"<line").and_then(&read_attributes) else {
+            break;
+        };
+        match end.strip_prefix(b" ").unwrap_or(end) {
+            [b'/', b'>', after @ ..] => rest = skip_white_space(after),
+            [b'>', ..] => at_start_tag = true,
+            _ => break,
+        }
         if let Some((number, hits)) = line {
             on_line(number, hits);
         }
-        rest = skip_white_space(after);
     }
     let used = buffer.len() - rest.len();
     stream.consume(used);
+    at_start_tag
 }
 
 /// Skips what XML calls white space. The standard library would also skip a form feed.
@@ -134,39 +148,35 @@ fn skip_white_space(mut bytes: &[u8]) -> &[u8] {
     bytes
 }
 
-/// One line of `read_plain_lines` and the bytes after it.
-fn read_plain_line(
-    bytes: &[u8],
-    read_attributes: impl Fn(&[u8]) -> Option<Line>,
-) -> Option<(Line, &[u8])> {
-    let tag = bytes.strip_prefix(b"<line")?;
-    // A `>` inside a value is not the end. Then the value has no closing quote here, and
-    // `read_attributes` returns `None`.
-    let end = tag.iter().position(|&byte| byte == b'>')?;
-    let line = read_attributes(tag[..end].strip_suffix(b"/")?)?;
-    Some((line, &tag[end + 1..]))
-}
-
-/// Visits the attributes of a tag written the usual way: ` name="value"` with one space.
-/// Returns `None` for anything else, for repeated names and when `visit` does. Then the
-/// caller has to start again with quick-xml, which also reports the errors.
+/// Visits the attributes at the start of `rest`, as long as they are written the usual way:
+/// ` name="value"` with one space. Returns the bytes after them, which the caller has to
+/// check, because they may not be the end of the tag.
+/// Returns `None` for repeated names, some other ways of writing and when `visit` does. Then
+/// the caller has to start again with quick-xml, which also reports the errors.
 pub(crate) fn visit_plain_attributes<'a>(
     mut rest: &'a [u8],
     mut visit: impl FnMut(&'a [u8], &'a [u8]) -> Option<()>,
-) -> Option<()> {
+) -> Option<&'a [u8]> {
     let mut names: [&[u8]; 8] = [b""; 8];
     let mut count = 0;
 
-    while !matches!(rest, b"" | b" ") {
-        let attribute = rest.strip_prefix(b" ")?;
+    while let [b' ', attribute @ ..] = rest {
         // Quotes in a name are not plain: quick-xml would search the end of the tag after them.
-        let name_end = attribute
-            .iter()
-            .position(|byte| matches!(byte, b'=' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\''))?;
-        let (name, value) = attribute.split_at(name_end);
+        let is_name = |byte: &u8| {
+            !matches!(
+                byte,
+                b'=' | b'/' | b'>' | b'"' | b'\'' | b' ' | b'\t' | b'\r' | b'\n'
+            )
+        };
+        let name_end = attribute.iter().position(|byte| !is_name(byte));
+        let (name, value) = attribute.split_at(name_end.unwrap_or(attribute.len()));
+        // The space was not followed by an attribute, as in ` />`.
+        if name.is_empty() {
+            break;
+        }
         let value = value.strip_prefix(b"=\"")?;
         let value_end = value.iter().position(|&byte| byte == b'"')?;
-        if name.is_empty() || count == names.len() || names[..count].contains(&name) {
+        if count == names.len() || names[..count].contains(&name) {
             return None;
         }
         names[count] = name;
@@ -174,17 +184,23 @@ pub(crate) fn visit_plain_attributes<'a>(
         visit(name, &value[..value_end])?;
         rest = &value[value_end + 1..];
     }
-    Some(())
+    Some(rest)
 }
 
 /// A number of up to 9 ASCII digits, which always fits. `None` means "not that simple",
 /// not "invalid".
 pub(crate) fn parse_plain_number(value: &[u8]) -> Option<u32> {
-    if value.is_empty() || value.len() > 9 || !value.iter().all(u8::is_ascii_digit) {
+    if value.is_empty() || value.len() > 9 {
         return None;
     }
-    let digits = value.iter().map(|&digit| u32::from(digit - b'0'));
-    Some(digits.fold(0, |number, digit| number * 10 + digit))
+    let mut number = 0;
+    for byte in value {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        number = number * 10 + u32::from(byte - b'0');
+    }
+    Some(number)
 }
 
 pub fn analyze_changed_coverage(
@@ -318,15 +334,21 @@ mod tests {
 
     /// Everything a parser reported, in order.
     #[derive(Default)]
-    struct Recorder(Vec<String>);
+    struct Recorder {
+        files: Vec<String>,
+        calls: Vec<String>,
+    }
 
     impl CoverageSink for Recorder {
-        fn on_file(&mut self, file_path: &str) {
-            self.0.push(file_path.to_string());
+        fn on_file(&mut self, file_path: &str) -> usize {
+            self.calls.push(file_path.to_string());
+            self.files.push(file_path.to_string());
+            self.files.len() - 1
         }
 
-        fn on_line(&mut self, file_path: &str, line: u32, hits: u32) {
-            self.0.push(format!("{file_path}:{line}={hits}"));
+        fn on_line(&mut self, file: usize, line: u32, hits: u32) {
+            let file_path = &self.files[file];
+            self.calls.push(format!("{file_path}:{line}={hits}"));
         }
     }
 
@@ -350,7 +372,7 @@ mod tests {
             let bytes = xml.as_bytes();
             let mut recorder = Recorder::default();
             let result = parser.parse(Chunks { bytes, size }, &mut recorder);
-            (recorder.0, format!("{result:?}"))
+            (recorder.calls, format!("{result:?}"))
         }
 
         let cobertura = parse(CoberturaParser, xml, 1);
@@ -383,6 +405,13 @@ mod tests {
             // Lines that are left to quick-xml.
             r#"<line number="3" hits="1"></line>"#,
             r#"<line number="3" hits="1"><conditions><condition/></conditions></line>"#,
+            r#"<line number="3" hits="1" >text<line number="4" hits="1"/></line>"#,
+            r#"<line number="3" hits="1"><line number="4" hits="1"></line> <line/></line>"#,
+            r#"<line number="3" type="method" hits="1"><a><line number="4" hits="1"/></a></line>"#,
+            r#"<line number="3" hits="1"><class filename="c"/><file name="c"/></line>"#,
+            r#"<line number="3" hits="1"><class filename="c"><line number="4" hits="1"/></class></line>"#,
+            r#"<line number="3" hits="1"><file name="c"><line number="4" hits="1"/></file></line>"#,
+            r#"<line number="3" a/b="1" hits="1"/><line number="3" a-b_c="1" hits="1"/>"#,
             r#"<line number='3' hits="1"/><line number="&#52;" hits="1e3"/>"#,
             r#"<lines number="3" hits="1"/><lineage/><line:a/>"#,
             // White space for `char`, but not in XML.
@@ -402,6 +431,8 @@ mod tests {
             r#"<line number="3" hits="1" hits="1"/>"#,
             r#"<line number="3" hits="1" a/>"#,
             r#"<line number="3" hits="1"/></b>"#,
+            r#"<line number="3" hits="1"></b>"#,
+            r#"<line number="3" hits="1"><line number="4" hits="1">"#,
             r#"<line number="3" hits="1"/"#,
             r#"<line number="3" hits="1"/><"#,
         ] {
@@ -437,7 +468,8 @@ mod tests {
 
     #[test]
     fn takes_plain_lines_out_of_the_buffer_only() {
-        let xml = r#"<a> <line n="1"/><line n="2" /> <line n='3'/><line n="4"/>"#;
+        let xml =
+            r#"<a> <line n="1"/><line n="2" /> <line n='3'/><line n="4"/><line n="5"></line>"#;
         let mut reader = Reader::from_reader(BufReader::new(xml.as_bytes()));
         reader.config_mut().trim_text(true);
         let mut lines = Vec::new();
@@ -446,62 +478,78 @@ mod tests {
                 reader,
                 |attributes| {
                     let mut line = None;
-                    visit_plain_attributes(attributes, |_, value| {
+                    let rest = visit_plain_attributes(attributes, |_, value| {
                         line = Some((parse_plain_number(value)?, 0));
                         Some(())
                     })?;
-                    Some(line)
+                    Some((line, rest))
                 },
                 |number, _| lines.push(number),
-            );
+            )
         };
 
         // Nothing is in the buffer before the first event.
-        read_lines(&mut reader);
+        assert!(!read_lines(&mut reader));
         assert_eq!(reader.buffer_position(), 0);
 
         let mut buf = Vec::new();
         reader.read_event_into(&mut buf).expect("<a>");
-        read_lines(&mut reader);
-        let rest = r#"<line n='3'/><line n="4"/>"#;
+        assert!(!read_lines(&mut reader));
+        let rest = r#"<line n='3'/><line n="4"/><line n="5"></line>"#;
         assert_eq!(reader.get_ref().buffer(), rest.as_bytes());
         // quick-xml knows about the bytes that it did not read itself.
         assert_eq!(reader.buffer_position(), (xml.len() - rest.len()) as u64);
 
         let event = reader.read_event_into(&mut buf).expect("line 3");
         assert!(matches!(event, Event::Empty(_)));
-        read_lines(&mut reader);
-        assert!(reader.get_ref().buffer().is_empty());
-        assert_eq!(lines, [1, 2, 4]);
+        // Line 5 is read, but quick-xml has to see its start tag.
+        assert!(read_lines(&mut reader));
+        assert_eq!(reader.get_ref().buffer(), br#"<line n="5"></line>"#);
+        assert_eq!(lines, [1, 2, 4, 5]);
     }
 
     #[test]
     fn visits_only_plain_attributes() {
-        fn visit(attributes: &str) -> Option<Vec<(&[u8], &[u8])>> {
+        /// The attributes and the bytes after them.
+        type Visited<'a> = (Vec<(&'a [u8], &'a [u8])>, &'a [u8]);
+
+        fn visit(attributes: &str) -> Option<Visited<'_>> {
             let mut visited = Vec::new();
-            visit_plain_attributes(attributes.as_bytes(), |name, value| {
+            let rest = visit_plain_attributes(attributes.as_bytes(), |name, value| {
                 visited.push((name, value));
                 Some(())
             })?;
-            Some(visited)
+            Some((visited, rest))
         }
 
-        assert_eq!(visit(""), Some(vec![]));
-        for plain in [r#" a="1" b="x = 'y'""#, r#" a="1" b="x = 'y'" "#] {
-            let expected: [(&[u8], &[u8]); 2] = [(b"a", b"1"), (b"b", b"x = 'y'")];
-            assert_eq!(visit(plain).as_deref(), Some(&expected[..]), "{plain}");
+        let expected: [(&[u8], &[u8]); 2] = [(b"a", b"1"), (b"b", b"x > 'y'")];
+        for rest in [
+            "",
+            " ",
+            "/>",
+            " />",
+            ">",
+            "><a b=\"1\"/>",
+            "  c=\"1\"",
+            "\nc=\"1\"",
+            " =\"1\"",
+            " /=\"1\"",
+            " 'c=\"1\"",
+            "c=\"1\"",
+        ] {
+            assert_eq!(visit(rest), Some((vec![], rest.as_bytes())), "{rest}");
+            let attributes = format!(r#" a="1" b="x > 'y'"{rest}"#);
+            let visited = Some((expected.to_vec(), rest.as_bytes()));
+            assert_eq!(visit(&attributes), visited, "{rest}");
         }
         for other in [
-            r#"a="1""#,
-            r#"  a="1""#,
-            "\na=\"1\"",
             r#" a ="1""#,
             r#" a= "1""#,
             r#" a='1'"#,
-            r#" a="1"b="2""#,
             r#" a'="1""#,
+            r#" a/="1""#,
+            r#" a>="1""#,
             r#" a="1" a="1""#,
-            r#" ="1""#,
             r#" a="1"#,
             " a",
         ] {
@@ -527,8 +575,8 @@ mod tests {
         }];
 
         let mut store = CoverageStore::default();
-        store.on_line("src/foo.rs", 1, 2);
-        store.on_line("src/foo.rs", 2, 0);
+        store.add_line("src/foo.rs", 1, 2);
+        store.add_line("src/foo.rs", 2, 0);
 
         let report = analyze_changed_coverage(&changed_files, &store, true, &[]).expect("report");
 
@@ -549,7 +597,7 @@ mod tests {
         }];
         let mut store = CoverageStore::default();
         for (line, hits) in [(1, 0), (2, 1), (70, 0), (90, 0)] {
-            store.on_line("src/foo.rs", line, hits);
+            store.add_line("src/foo.rs", line, hits);
         }
 
         for (store, expected) in [
@@ -612,7 +660,7 @@ mod tests {
         ];
 
         let mut store = CoverageStore::default();
-        store.on_line("src/main.go", 10, 1);
+        store.add_line("src/main.go", 10, 1);
 
         let patterns = [Regex::new(r"^pkg/mongodb").expect("regex")];
         let report =

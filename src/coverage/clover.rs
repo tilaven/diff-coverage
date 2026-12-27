@@ -24,10 +24,12 @@ impl CoverageParser for CloverParser {
         ));
         xml.config_mut().trim_text(true);
         let mut buf = Vec::new();
-        let mut current_file: Option<String> = None;
+        let mut current_file: Option<usize> = None;
         // quick-xml reports a plain Eof for a document cut off between tags.
         let mut depth = 0usize;
         let mut has_element = false;
+        // Whether `read_plain_lines` has recorded the `<line>` that comes next.
+        let mut line_is_read = false;
 
         loop {
             let event = xml.read_event_into(&mut buf);
@@ -49,14 +51,13 @@ impl CoverageParser for CloverParser {
                             read_attribute_any(&event, &[b"path", b"filename", b"name"])?
                         {
                             let normalized = normalize_coverage_path(&path);
-                            current_file = Some(normalized.clone());
-                            sink.on_file(&normalized);
+                            current_file = Some(sink.on_file(&normalized));
                         }
                     }
                     b"line" => {
-                        if let Some(file_path) = current_file.as_deref() {
+                        if let Some(file) = current_file.filter(|_| !line_is_read) {
                             if let Some((number, hits)) = read_line_attributes(&event)? {
-                                sink.on_line(file_path, number, hits);
+                                sink.on_line(file, number, hits);
                             }
                         }
                     }
@@ -72,9 +73,9 @@ impl CoverageParser for CloverParser {
                         }
                     }
                     b"line" => {
-                        if let Some(file_path) = current_file.as_deref() {
+                        if let Some(file) = current_file {
                             if let Some((number, hits)) = read_line_attributes(&event)? {
-                                sink.on_line(file_path, number, hits);
+                                sink.on_line(file, number, hits);
                             }
                         }
                     }
@@ -101,11 +102,14 @@ impl CoverageParser for CloverParser {
                 _ => {}
             }
             buf.clear();
-            if let Some(file_path) = current_file.as_deref().filter(|_| after_tag) {
-                read_plain_lines(&mut xml, read_plain_attributes, |number, hits| {
-                    sink.on_line(file_path, number, hits);
-                });
-            }
+            line_is_read = match current_file {
+                Some(file) if after_tag => {
+                    read_plain_lines(&mut xml, read_plain_attributes, |number, hits| {
+                        sink.on_line(file, number, hits);
+                    })
+                }
+                _ => false,
+            };
         }
 
         Ok(())
@@ -131,13 +135,14 @@ fn read_attribute_any(
     Ok(None)
 }
 
-/// Fast path of `read_line_attributes`, `None` if the line needs the full one.
-fn read_plain_attributes(attributes: &[u8]) -> Option<Line> {
+/// Fast path of `read_line_attributes`, `None` if the line needs the full one. Also returns
+/// the bytes after the attributes.
+fn read_plain_attributes(attributes: &[u8]) -> Option<(Line, &[u8])> {
     let mut number = None;
     let mut hits = None;
     let mut branch_hits = None;
     let mut is_method = false;
-    visit_plain_attributes(attributes, |name, value| {
+    let rest = visit_plain_attributes(attributes, |name, value| {
         match name {
             b"num" | b"number" => number = Some(parse_plain_number(value)?),
             b"count" | b"hits" => hits = Some(parse_plain_number(value)?),
@@ -153,11 +158,12 @@ fn read_plain_attributes(attributes: &[u8]) -> Option<Line> {
         }
         Some(())
     })?;
-    Some(number.zip(hits.or(branch_hits)).filter(|_| !is_method))
+    let line = number.zip(hits.or(branch_hits)).filter(|_| !is_method);
+    Some((line, rest))
 }
 
 fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Line> {
-    if let Some(line) = read_plain_attributes(event.attributes_raw()) {
+    if let Some((line, b"" | b" ")) = read_plain_attributes(event.attributes_raw()) {
         return Ok(line);
     }
 

@@ -13,9 +13,6 @@ pub struct CoverageStore {
     /// The index in `coverage` of every file, by its key.
     pub files: HashMap<Arc<str>, usize>,
     coverage: Vec<FileCoverage>,
-    /// The file used last. Reports list the lines of a file one after another, so
-    /// most lines need no search in `files`.
-    last_file: Option<(Arc<str>, usize)>,
     /// Set once a key carries the full path of its file, see `source_key`.
     has_full_paths: bool,
     /// The keys of `files` ordered by the last segment of the file name, built by
@@ -133,48 +130,37 @@ impl CoverageStore {
             .collect()
     }
 
-    /// The coverage to record into, added if the file is not in the store yet.
-    fn file_mut(&mut self, file_path: &str) -> &mut FileCoverage {
-        let index = match &self.last_file {
-            Some((key, index)) if **key == *file_path => *index,
-            _ => self.find_or_add_file(file_path),
-        };
-        &mut self.coverage[index]
-    }
-
-    /// Makes the file the last used one and returns its index.
-    fn find_or_add_file(&mut self, file_path: &str) -> usize {
-        let (key, index) = match self.files.get_key_value(file_path) {
-            Some((key, &index)) => (Arc::clone(key), index),
-            None => {
-                let key: Arc<str> = Arc::from(file_path);
-                let index = self.coverage.len();
-                self.coverage.push(FileCoverage::default());
-                self.files.insert(Arc::clone(&key), index);
-                self.has_full_paths |= full_of(file_path).is_some();
-                self.keys_by_name.take();
-                (key, index)
-            }
-        };
-        self.last_file = Some((key, index));
-        index
+    #[cfg(test)]
+    pub(crate) fn add_line(&mut self, file_path: &str, line: u32, hits: u32) {
+        let file = self.on_file(file_path);
+        self.on_line(file, line, hits);
     }
 
     /// Adds everything that `other` holds.
     pub(crate) fn merge(&mut self, other: Self) {
         for (key, index) in other.files {
-            self.file_mut(&key).merge(&other.coverage[index]);
+            let file = self.on_file(&key);
+            self.coverage[file].merge(&other.coverage[index]);
         }
     }
 }
 
 impl CoverageSink for CoverageStore {
-    fn on_file(&mut self, file_path: &str) {
-        self.file_mut(file_path);
+    /// The number of a file is its index in `coverage`.
+    fn on_file(&mut self, file_path: &str) -> usize {
+        if let Some(&index) = self.files.get(file_path) {
+            return index;
+        }
+        let index = self.coverage.len();
+        self.coverage.push(FileCoverage::default());
+        self.files.insert(Arc::from(file_path), index);
+        self.has_full_paths |= full_of(file_path).is_some();
+        self.keys_by_name.take();
+        index
     }
 
-    fn on_line(&mut self, file_path: &str, line: u32, hits: u32) {
-        self.file_mut(file_path).record_line(line, hits);
+    fn on_line(&mut self, file: usize, line: u32, hits: u32) {
+        self.coverage[file].record_line(line, hits);
     }
 }
 
@@ -315,10 +301,10 @@ mod tests {
     #[test]
     fn merges_ambiguous_path_matches() {
         let mut store = CoverageStore::default();
-        store.on_line("src/foo.rs", 12, 0);
-        store.on_line("src/foo.rs", 10, 2);
-        store.on_line("lib/foo.rs", 14, 1);
-        store.on_line("lib/foo.rs", 12, 1);
+        store.add_line("src/foo.rs", 12, 0);
+        store.add_line("src/foo.rs", 10, 2);
+        store.add_line("lib/foo.rs", 14, 1);
+        store.add_line("lib/foo.rs", 12, 1);
 
         let merged = store
             .file_coverage("foo.rs")
@@ -335,9 +321,9 @@ mod tests {
     #[test]
     fn prefers_exact_match_before_suffix_merge() {
         let mut store = CoverageStore::default();
-        store.on_line("src/foo.rs", 12, 0);
-        store.on_line("src/foo.rs", 10, 1);
-        store.on_line("lib/foo.rs", 12, 1);
+        store.add_line("src/foo.rs", 12, 0);
+        store.add_line("src/foo.rs", 10, 1);
+        store.add_line("lib/foo.rs", 12, 1);
 
         let exact = store
             .file_coverage("src/foo.rs")
@@ -350,8 +336,8 @@ mod tests {
     #[test]
     fn suffix_match_requires_whole_path_segments() {
         let mut store = CoverageStore::default();
-        store.on_line("foobar.py", 1, 1);
-        store.on_line("src/baz.py", 1, 1);
+        store.add_line("foobar.py", 1, 1);
+        store.add_line("src/baz.py", 1, 1);
 
         for path in ["bar.py", "lib/foobar.py_", "src/foobaz.py", "rc/baz.py"] {
             assert!(
@@ -370,7 +356,7 @@ mod tests {
     #[test]
     fn root_mounted_absolute_entry_matches_deeper_path() {
         let mut store = CoverageStore::default();
-        store.on_line("/src/foo.rs", 3, 1);
+        store.add_line("/src/foo.rs", 3, 1);
 
         let coverage = store
             .file_coverage("backend/src/foo.rs")
@@ -382,8 +368,8 @@ mod tests {
     #[test]
     fn ignores_dot_slash_prefix_when_matching() {
         let mut store = CoverageStore::default();
-        store.on_line("./src/foo.rs", 1, 1);
-        store.on_line("./bar.rs", 1, 1);
+        store.add_line("./src/foo.rs", 1, 1);
+        store.add_line("./bar.rs", 1, 1);
 
         for path in ["src/foo.rs", "foo.rs", "app/src/foo.rs", "app/bar.rs"] {
             assert!(
@@ -396,8 +382,8 @@ mod tests {
     #[test]
     fn empty_coverage_path_matches_nothing() {
         let mut store = CoverageStore::default();
-        store.on_line("", 1, 1);
-        store.on_line("./", 1, 1);
+        store.add_line("", 1, 1);
+        store.add_line("./", 1, 1);
 
         for path in ["src/foo.rs", "src/"] {
             assert!(
@@ -411,9 +397,9 @@ mod tests {
     fn repeated_records_share_one_entry() {
         let mut store = CoverageStore::default();
         store.on_file("src/foo.rs");
-        store.on_line("src/foo.rs", 1, 1);
+        store.add_line("src/foo.rs", 1, 1);
         store.on_file("src/foo.rs");
-        store.on_line("src/foo.rs", 2, 0);
+        store.add_line("src/foo.rs", 2, 0);
         store.on_file("src/empty.rs");
 
         assert_eq!(store.files.len(), 2);
@@ -436,7 +422,7 @@ mod tests {
         let keys = ["", "a.rs", "b.rs", "a.rs\0src/a.rs", "a.rs\0lib/a.rs"];
         for round in 0..3 {
             for (index, key) in (0..).zip(keys) {
-                store.on_line(key, round * 100 + index, round % 2);
+                store.add_line(key, round * 100 + index, round % 2);
             }
         }
 
@@ -455,19 +441,14 @@ mod tests {
     #[test]
     fn announcing_a_file_does_not_redirect_lines_of_another() {
         let mut store = CoverageStore::default();
-        store.on_file("a.rs");
-        store.on_line("a.rs", 1, 1);
-        store.on_file("b.rs");
-        store.on_line("a.rs", 2, 1);
-        store.on_line("never_announced.rs", 3, 1);
-        store.on_file("a.rs");
-        store.on_line("b.rs", 4, 1);
+        let a = store.on_file("a.rs");
+        store.on_line(a, 1, 1);
+        let b = store.on_file("b.rs");
+        store.on_line(a, 2, 1);
+        assert_eq!(store.on_file("a.rs"), a);
+        store.on_line(b, 4, 1);
 
-        for (key, lines) in [
-            ("a.rs", &[1, 2][..]),
-            ("b.rs", &[4]),
-            ("never_announced.rs", &[3]),
-        ] {
+        for (key, lines) in [("a.rs", &[1, 2][..]), ("b.rs", &[4])] {
             let coverage = store.get(key).expect("coverage");
             assert_eq!(coverage.covered_lines(), lines, "{key}");
         }
@@ -476,14 +457,14 @@ mod tests {
     #[test]
     fn merges_another_store() {
         let mut store = CoverageStore::default();
-        store.on_line("a.rs", 1, 1);
-        store.on_line("a.rs", 2, 0);
+        store.add_line("a.rs", 1, 1);
+        store.add_line("a.rs", 2, 0);
         let mut other = CoverageStore::default();
         // Other positions in the store than above, and a key with a full path.
-        other.on_line("b.rs\0lib/b.rs", 5, 1);
+        other.add_line("b.rs\0lib/b.rs", 5, 1);
         other.on_file("empty.rs");
-        other.on_line("a.rs", 2, 1);
-        other.on_line("a.rs", 300, 0);
+        other.add_line("a.rs", 2, 1);
+        other.add_line("a.rs", 300, 0);
         assert!(store.file_coverage("b.rs").expect("lookup").is_none());
 
         store.merge(other);
@@ -501,11 +482,11 @@ mod tests {
     #[test]
     fn lines_added_after_a_lookup_are_found() {
         let mut store = CoverageStore::default();
-        store.on_line("src/a.rs", 1, 1);
+        store.add_line("src/a.rs", 1, 1);
         assert!(store.file_coverage("a.rs").expect("lookup").is_some());
 
-        store.on_line("src/a.rs", 2, 1);
-        store.on_line("lib/a.rs", 3, 1);
+        store.add_line("src/a.rs", 2, 1);
+        store.add_line("lib/a.rs", 3, 1);
         let merged = store
             .file_coverage("a.rs")
             .expect("lookup")
@@ -557,7 +538,7 @@ mod tests {
             if index % 2 == 0 {
                 store.on_file(key);
             } else {
-                store.on_line(key, 1, 1);
+                store.add_line(key, 1, 1);
             }
         }
 
@@ -581,10 +562,10 @@ mod tests {
     #[test]
     fn files_added_after_a_lookup_are_found() {
         let mut store = CoverageStore::default();
-        store.on_line("src/a.rs", 1, 1);
+        store.add_line("src/a.rs", 1, 1);
         assert!(store.file_coverage("b.rs").expect("lookup").is_none());
 
-        store.on_line("src/b.rs", 1, 1);
+        store.add_line("src/b.rs", 1, 1);
         assert!(store.file_coverage("b.rs").expect("lookup").is_some());
     }
 
@@ -592,7 +573,7 @@ mod tests {
     fn repeated_lines_are_stored_once() {
         let mut store = CoverageStore::default();
         for (line, hits) in [(4, 0), (2, 1), (4, 1), (3, 0), (4, 0)] {
-            store.on_line("src/foo.rs", line, hits);
+            store.add_line("src/foo.rs", line, hits);
         }
 
         let coverage = store.get("src/foo.rs").expect("coverage");
@@ -606,7 +587,7 @@ mod tests {
         let mut store = CoverageStore::default();
         let lines = [u32::MAX, 128, 0, 64, 63, 127];
         for line in lines {
-            store.on_line("src/foo.rs", line, u32::from(line % 2 == 1));
+            store.add_line("src/foo.rs", line, u32::from(line % 2 == 1));
         }
 
         let coverage = store.get("src/foo.rs").expect("coverage");
@@ -631,7 +612,7 @@ mod tests {
         for order in [&lines, &descending, &jumping, &repeated] {
             let mut store = CoverageStore::default();
             for &line in order {
-                store.on_line("a.rs", line, line % 2);
+                store.add_line("a.rs", line, line % 2);
             }
 
             let coverage = store.get("a.rs").expect("coverage");
@@ -649,7 +630,7 @@ mod tests {
     fn returning_to_a_block_keeps_its_older_lines() {
         let mut store = CoverageStore::default();
         for (line, hits) in [(1, 1), (2, 0), (100, 1), (3, 1), (2, 1), (1, 0)] {
-            store.on_line("a.rs", line, hits);
+            store.add_line("a.rs", line, hits);
         }
 
         let coverage = store.get("a.rs").expect("coverage");
@@ -669,7 +650,7 @@ mod tests {
             ("b/x.rs", 2, 0),
             ("c/x.rs", 70, 1),
         ] {
-            store.on_line(path, line, hits);
+            store.add_line(path, line, hits);
         }
         // Without any line.
         store.on_file("d/x.rs");
