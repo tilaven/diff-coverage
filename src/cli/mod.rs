@@ -1,9 +1,13 @@
+mod config;
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use clap::{Args, CommandFactory, FromArgMatches, Parser, ValueEnum, ValueHint};
+use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, ValueEnum, ValueHint};
 use regex::Regex;
+
+pub use config::default_config_file;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ValueEnum)]
 #[value(rename_all = "kebab_case")]
@@ -157,6 +161,18 @@ pub struct OutputTarget {
     arg_required_else_help = true
 )]
 pub struct CliOptions {
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "TOML file with settings [default: diff-coverage.toml, if it exists]"
+    )]
+    config_file: Option<PathBuf>,
+    #[arg(
+        long,
+        conflicts_with = "config_file",
+        help = "Do not read settings from diff-coverage.toml"
+    )]
+    no_config: bool,
     #[arg(
         long,
         value_name = "PATH",
@@ -325,7 +341,10 @@ pub fn parse_args<I>(args: I) -> Result<CliOptions, String>
 where
     I: IntoIterator<Item = OsString>,
 {
-    let matches = match cli_command().try_get_matches_from(args) {
+    let args: Vec<OsString> = args.into_iter().collect();
+    // Without any argument, everything can still come from the settings file.
+    let command = || cli_command().arg_required_else_help(args.len() > 1);
+    let mut matches = match command().try_get_matches_from(&args) {
         Ok(matches) => matches,
         Err(err) => {
             if matches!(
@@ -341,12 +360,27 @@ where
         }
     };
 
+    if let Some(path) = config_file(&matches) {
+        // The command line alone is valid, so an error now is in the file.
+        matches = config::with_config_file(command(), &matches, &path)?
+            .try_get_matches_from(&args)
+            .map_err(|err| config::config_error(&path, &err.to_string()))?;
+    }
+
     let mut options = CliOptions::from_arg_matches(&matches).map_err(|err| err.to_string())?;
     options.skip_coverage_paths = std::mem::take(&mut options.skip_coverage_path_lists)
         .into_iter()
         .flat_map(|list| list.0)
         .collect();
     Ok(options)
+}
+
+fn config_file(matches: &ArgMatches) -> Option<PathBuf> {
+    if matches.get_flag("no_config") {
+        return None;
+    }
+    let given = matches.get_one::<PathBuf>("config_file").cloned();
+    given.or_else(default_config_file)
 }
 
 pub fn print_help() {
