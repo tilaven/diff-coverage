@@ -6,7 +6,7 @@ mod validation;
 
 use std::io::Write;
 
-use crate::coverage::jacoco::JacocoParser;
+use crate::coverage::Parsers;
 use crate::diff::types::ChangedFile;
 use crate::util::io::PieceWriter;
 use crate::{cli, coverage};
@@ -35,10 +35,10 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
 
     match (diff_file, coverage_files.is_empty()) {
         (diff_file, false) => {
-            let jacoco = JacocoParser::new(&options.src_roots);
+            let parsers = Parsers::new(&options.src_roots, options.branch_coverage);
             let (changed, coverage) = match diff_file {
-                Some(diff_file) => load_diff_and_reports(&diff_file, &coverage_files, &jacoco),
-                None => load_changes_and_reports(&options.git, &coverage_files, &jacoco),
+                Some(diff_file) => load_diff_and_reports(&diff_file, &coverage_files, &parsers),
+                None => load_changes_and_reports(&options.git, &coverage_files, &parsers),
             }
             .map_err(AppError::usage)?;
 

@@ -11,7 +11,11 @@ const BOM: &[u8] = b"\xef\xbb\xbf";
 
 /// Reads the tracefiles of `lcov`, which many other tools write too. The format is
 /// described in <https://github.com/linux-test-project/lcov/blob/master/man/geninfo.1>.
-pub struct LcovParser;
+#[derive(Default)]
+pub struct LcovParser {
+    /// Whether a line that ran counts as uncovered when some of its branches did not.
+    pub branch_coverage: bool,
+}
 
 impl CoverageParser for LcovParser {
     /// Looks only at the first line that has any content.
@@ -46,7 +50,7 @@ impl CoverageParser for LcovParser {
                 break;
             }
             line_number += 1;
-            read_line(&line, &mut record, sink)
+            read_line(&line, &mut record, self.branch_coverage, sink)
                 .map_err(|problem| invalid(&format!("line {line_number}: {problem}")))?;
         }
 
@@ -73,6 +77,11 @@ struct Record {
     file: usize,
     /// The lines that have a `DA:` of their own.
     lines: Vec<u32>,
+    /// Whether a line that ran counts as uncovered when some of its branches did not.
+    branch_coverage: bool,
+    /// The hits of `lines`, only with `branch_coverage`: the branches of a line may be
+    /// listed after it, so the sink gets the lines at the end of the record.
+    hits: Vec<u32>,
     branches: BTreeMap<u32, Branches>,
     /// The line and the hits of each function, by its name.
     functions: HashMap<Vec<u8>, (u32, u32)>,
@@ -86,10 +95,12 @@ struct Branches {
 }
 
 impl Record {
-    fn new(file: usize) -> Self {
+    fn new(file: usize, branch_coverage: bool) -> Self {
         Self {
             file,
             lines: Vec::new(),
+            branch_coverage,
+            hits: Vec::new(),
             branches: BTreeMap::new(),
             functions: HashMap::new(),
         }
@@ -97,18 +108,31 @@ impl Record {
 
     fn add_line(&mut self, line: u32, hits: u32, sink: &mut dyn CoverageSink) {
         self.lines.push(line);
-        sink.on_line(self.file, line, hits);
+        if self.branch_coverage {
+            self.hits.push(hits);
+        } else {
+            sink.on_line(self.file, line, hits);
+        }
     }
 
     /// Some tools do not write a `DA:` for every line. What is known about the branches
     /// and functions on a line then says whether it ran.
     fn finish(mut self, sink: &mut dyn CoverageSink) {
+        for (line, hits) in self.lines.iter().zip(&self.hits) {
+            let misses_branch = self
+                .branches
+                .get(line)
+                .is_some_and(|branches| branches.any_missed);
+            sink.on_line(self.file, *line, if misses_branch { 0 } else { *hits });
+        }
+
         self.lines.sort_unstable();
         let has_line = |line: &u32| self.lines.binary_search(line).is_ok();
 
         for (line, branches) in &self.branches {
             // Without a `DA:` a line counts as covered only if all its branches ran.
-            let is_covered = branches.any_taken && (has_line(line) || !branches.any_missed);
+            let may_miss = has_line(line) && !self.branch_coverage;
+            let is_covered = branches.any_taken && (may_miss || !branches.any_missed);
             sink.on_line(self.file, *line, u32::from(is_covered));
         }
         for (line, hits) in self.functions.values() {
@@ -156,6 +180,7 @@ fn read_plain_line(bytes: &[u8]) -> Option<(u32, u32, &[u8])> {
 fn read_line(
     line: &[u8],
     record: &mut Option<Record>,
+    branch_coverage: bool,
     sink: &mut dyn CoverageSink,
 ) -> std::result::Result<(), &'static str> {
     let line = line.strip_prefix(BOM).unwrap_or(line).trim_ascii();
@@ -183,7 +208,7 @@ fn read_line(
             let path = normalize_coverage_path(&String::from_utf8_lossy(content));
             // One file must not get two entries because only some reports write the "./".
             let path = path.trim_start_matches("./");
-            *record = Some(Record::new(sink.on_file(path)));
+            *record = Some(Record::new(sink.on_file(path), branch_coverage));
         }
         b"DA" | b"BRDA" | b"FN" | b"FNDA" => {
             let record = record.as_mut().ok_or("no SF names the file of this line")?;
@@ -277,7 +302,9 @@ mod tests {
     use std::io::{BufReader, Read};
 
     fn can_parse(text: &str) -> bool {
-        LcovParser.can_parse(text.as_bytes()).expect("detect")
+        LcovParser::default()
+            .can_parse(text.as_bytes())
+            .expect("detect")
     }
 
     /// Returns one byte per read, so that no line is ever complete in the buffer.
@@ -294,7 +321,7 @@ mod tests {
     fn parse(report: &str) -> Result<(Vec<u32>, Vec<u32>), String> {
         fn read(reader: impl Read) -> Result<(Vec<u32>, Vec<u32>), String> {
             let mut store = CoverageStore::default();
-            LcovParser
+            LcovParser::default()
                 .parse(reader, &mut store)
                 .map_err(|err| err.to_string())?;
             let coverage = store.get("a.rs").expect("a.rs");
@@ -329,7 +356,7 @@ mod tests {
     fn rejects_other_content_without_reading_it_all() {
         for start in ["", "TN\n", "# comment\n", "SF"] {
             let mut input = start.as_bytes().chain(std::io::repeat(b'a').take(1 << 20));
-            assert!(!LcovParser.can_parse(&mut input).expect("detect"));
+            assert!(!LcovParser::default().can_parse(&mut input).expect("detect"));
             assert!(input.get_ref().1.limit() > 0, "{start:?}");
         }
     }
@@ -361,6 +388,23 @@ mod tests {
             parse_record(lines),
             Ok((vec![1, 2, 3, 4, 5, 6], vec![2, 4, 5, 6]))
         );
+    }
+
+    #[test]
+    fn finds_missed_branches() {
+        // Branches come before or after their line. Line 5 has no DA, line 6 no branches.
+        let report = "TN:\nSF:a.rs\nBRDA:1,0,0,1\nBRDA:1,0,1,0\nDA:1,3\nDA:2,3\nDA:3,3\nDA:4,0\n\
+                      DA:6,1\nDA:7,0\nBRDA:2,0,0,1\nBRDA:2,0,1,-\nBRDA:3,0,0,1\nBRDA:3,0,1,2\n\
+                      BRDA:4,0,0,-\nBRDA:5,0,0,1\nend_of_record\n";
+        for (branch_coverage, expected) in [(false, vec![1, 2, 3, 5, 6]), (true, vec![3, 5, 6])] {
+            let mut store = CoverageStore::default();
+            LcovParser { branch_coverage }
+                .parse(report.as_bytes(), &mut store)
+                .expect("parse");
+            let coverage = store.get("a.rs").expect("a.rs");
+            assert_eq!(coverage.measured_lines(), vec![1, 2, 3, 4, 5, 6, 7]);
+            assert_eq!(coverage.covered_lines(), expected);
+        }
     }
 
     #[test]
@@ -414,7 +458,9 @@ mod tests {
             "TN:\nSF:a\nend_of_record\nFN:1,a\n",
         ] {
             let mut store = CoverageStore::default();
-            assert!(LcovParser.parse(report.as_bytes(), &mut store).is_err());
+            assert!(LcovParser::default()
+                .parse(report.as_bytes(), &mut store)
+                .is_err());
         }
     }
 
@@ -431,7 +477,9 @@ mod tests {
     fn accepts_a_report_without_files() {
         let mut store = CoverageStore::default();
         let reader = BufReader::new("TN:\n".as_bytes());
-        LcovParser.parse(reader, &mut store).expect("parse");
+        LcovParser::default()
+            .parse(reader, &mut store)
+            .expect("parse");
         assert!(store.files.is_empty());
     }
 }

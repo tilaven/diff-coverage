@@ -190,6 +190,11 @@ pub struct CliOptions {
     )]
     pub missing_coverage: MissingCoverageMode,
     #[arg(
+        long,
+        help = "Count a line as uncovered when only some of its branches ran"
+    )]
+    pub branch_coverage: bool,
+    #[arg(
         long = "skip-coverage-path",
         value_name = "REGEX",
         help = "Regex of file paths to exclude from uncovered line calculations; repeatable or comma-separated (commas that are escaped or inside (), [] or {} belong to the regex)",
@@ -410,6 +415,14 @@ mod tests {
         assert_eq!(git.compare_branch, "dev");
         assert_eq!(git.diff_range_notation, DiffRange::TwoDots);
         assert!(parse(&["--diff-range-notation", "...."]).is_err());
+    }
+
+    #[test]
+    fn parses_branch_coverage() {
+        let parse = |args: &[&str]| super::parse_args(args.iter().map(OsString::from));
+        assert!(!parse(&["bin", "cov.xml"]).expect("parse").branch_coverage);
+        let options = parse(&["bin", "cov.xml", "--branch-coverage"]).expect("parse");
+        assert!(options.branch_coverage);
     }
 
     #[test]
