@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use owo_colors::OwoColorize;
 
 use crate::coverage::CoverageParser;
+use crate::util::io::BUFFER_SIZE;
 use crate::{coverage, diff};
 
 pub(crate) fn load_changed_files(path: &Path) -> Result<Vec<diff::types::ChangedFile>, String> {
     let file = std::fs::File::open(path).map_err(|err| err.to_string())?;
-    let reader = std::io::BufReader::new(file);
+    let reader = std::io::BufReader::with_capacity(BUFFER_SIZE, file);
     diff::git::parse_unified_diff(reader).map_err(|err| err.to_string())
 }
 
