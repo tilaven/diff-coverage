@@ -1,5 +1,6 @@
 pub mod clover;
 pub mod cobertura;
+pub mod jacoco;
 pub mod lcov;
 pub mod store;
 
@@ -29,10 +30,12 @@ pub trait CoverageSink {
 pub(crate) enum Format {
     Cobertura,
     Clover,
+    Jacoco,
 }
 
 /// Identifies the report format from the XML structure: a `<coverage>` root and
-/// the first of its children that only one of the formats has.
+/// the first of its children that only one of the formats has, or a `<report>` root
+/// with a child that JaCoCo writes.
 pub(crate) fn detect_format<R: Read>(reader: R) -> std::io::Result<Option<Format>> {
     let mut reader = BufReader::new(reader);
     if !starts_like_xml(&mut reader)? {
@@ -41,6 +44,7 @@ pub(crate) fn detect_format<R: Read>(reader: R) -> std::io::Result<Option<Format
     let mut xml = Reader::from_reader(reader);
     let mut buf = Vec::new();
     let mut depth = 0usize;
+    let mut is_jacoco_root = false;
 
     loop {
         buf.clear();
@@ -63,7 +67,13 @@ pub(crate) fn detect_format<R: Read>(reader: R) -> std::io::Result<Option<Format
         };
         match (depth, element.name().as_ref()) {
             (0, b"coverage") => {}
+            (0, b"report") => is_jacoco_root = true,
             (0, _) => return Ok(None),
+            (1, b"sessioninfo" | b"group" | b"package" | b"counter") if is_jacoco_root => {
+                return Ok(Some(Format::Jacoco))
+            }
+            // Nothing else is looked for below `<report>`.
+            (1, _) if is_jacoco_root => {}
             (1, b"sources" | b"packages" | b"class") => return Ok(Some(Format::Cobertura)),
             (1, b"project" | b"testproject") => return Ok(Some(Format::Clover)),
             // Clover without <project>. Other formats' <file> has no `name`.

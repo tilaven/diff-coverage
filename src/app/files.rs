@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use owo_colors::OwoColorize;
 
 use crate::cli::GitOptions;
+use crate::coverage::jacoco::JacocoParser;
 use crate::coverage::store::CoverageStore;
 use crate::coverage::CoverageParser;
 use crate::diff::types::ChangedFile;
@@ -17,19 +18,20 @@ use crate::{coverage, diff};
 pub(crate) fn load_diff_and_reports(
     diff_file: &Path,
     coverage_files: &[PathBuf],
+    jacoco: &JacocoParser,
 ) -> Result<(Vec<ChangedFile>, CoverageStore), String> {
     if !is_worth_a_thread(diff_file) {
         let changed = load_changed_files(diff_file)?;
-        return Ok((changed, load_coverage_files(coverage_files)?));
+        return Ok((changed, load_coverage_files(coverage_files, jacoco)?));
     }
     std::thread::scope(|scope| {
         let diff_thread =
             std::thread::Builder::new().spawn_scoped(scope, || load_changed_files(diff_file));
         let Ok(diff_thread) = diff_thread else {
             let changed = load_changed_files(diff_file)?;
-            return Ok((changed, load_coverage_files(coverage_files)?));
+            return Ok((changed, load_coverage_files(coverage_files, jacoco)?));
         };
-        let coverage = load_coverage_files(coverage_files);
+        let coverage = load_coverage_files(coverage_files, jacoco);
         // An error in the diff comes first, as if the reports were read after it.
         let changed = diff_thread
             .join()
@@ -42,10 +44,11 @@ pub(crate) fn load_diff_and_reports(
 pub(crate) fn load_changes_and_reports(
     options: &GitOptions,
     coverage_files: &[PathBuf],
+    jacoco: &JacocoParser,
 ) -> Result<(Vec<ChangedFile>, CoverageStore), String> {
     let changed = diff::repository::changed_files(options)
         .map_err(|err| format!("Failed to get changes: {err}"))?;
-    Ok((changed, load_coverage_files(coverage_files)?))
+    Ok((changed, load_coverage_files(coverage_files, jacoco)?))
 }
 
 /// Whether the diff is a large file. A pipe is not: what writes it may write a report next.
@@ -70,7 +73,10 @@ const MIN_BYTES_PER_THREAD: u64 = 1024 * 1024;
 /// Every thread collects a store of its own, so more of them need more memory.
 const MAX_THREADS: usize = 4;
 
-pub(crate) fn load_coverage_files(paths: &[PathBuf]) -> Result<CoverageStore, String> {
+pub(crate) fn load_coverage_files(
+    paths: &[PathBuf],
+    jacoco: &JacocoParser,
+) -> Result<CoverageStore, String> {
     // Symlinks and overlapping arguments can lead to the same file again.
     let mut identities = HashSet::new();
     let files: Vec<&Path> = paths
@@ -81,7 +87,7 @@ pub(crate) fn load_coverage_files(paths: &[PathBuf]) -> Result<CoverageStore, St
             identities.insert(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
         })
         .collect();
-    read_with_threads(&files, thread_count(&files))
+    read_with_threads(&files, thread_count(&files), jacoco)
 }
 
 fn thread_count(files: &[&Path]) -> usize {
@@ -104,7 +110,11 @@ fn thread_count(files: &[&Path]) -> usize {
 }
 
 /// Reads the files on the current thread and `threads - 1` others.
-fn read_with_threads(files: &[&Path], threads: usize) -> Result<CoverageStore, String> {
+fn read_with_threads(
+    files: &[&Path],
+    threads: usize,
+    jacoco: &JacocoParser,
+) -> Result<CoverageStore, String> {
     let next = AtomicUsize::new(0);
     // Reads files until none is left. An error comes with the index of its file.
     let read_files = || {
@@ -114,7 +124,7 @@ fn read_with_threads(files: &[&Path], threads: usize) -> Result<CoverageStore, S
             let Some(file) = files.get(index) else {
                 return Ok(store);
             };
-            if let Err(message) = load_coverage_file(file, &mut store) {
+            if let Err(message) = load_coverage_file(file, jacoco, &mut store) {
                 // No thread has to start another file.
                 next.store(files.len(), Ordering::Relaxed);
                 return Err((index, message));
@@ -159,9 +169,17 @@ fn read_with_threads(files: &[&Path], threads: usize) -> Result<CoverageStore, S
     }
 }
 
-fn load_coverage_file(path: &Path, store: &mut CoverageStore) -> Result<(), String> {
+fn load_coverage_file(
+    path: &Path,
+    jacoco: &JacocoParser,
+    store: &mut CoverageStore,
+) -> Result<(), String> {
     let cobertura = coverage::cobertura::CoberturaParser;
     if try_parse_coverage(&cobertura, path, store)? {
+        return Ok(());
+    }
+
+    if try_parse_coverage(jacoco, path, store)? {
         return Ok(());
     }
 
@@ -324,6 +342,7 @@ mod tests {
         load_coverage_files, load_diff_and_reports, read_with_threads, thread_count,
         MIN_BYTES_PER_THREAD,
     };
+    use crate::coverage::jacoco::JacocoParser;
     use std::path::{Path, PathBuf};
 
     /// A scratch directory, removed on drop.
@@ -376,19 +395,24 @@ mod tests {
         for padding in ["", &comment] {
             let text = format!("{padding}\n+++ b/shared.rs\n@@ -0,0 +1 @@\n+a\n");
             let diff = dir.write("a.diff", &text);
-            let (changed, store) = load_diff_and_reports(&diff, &reports).expect("inputs");
+            let (changed, store) =
+                load_diff_and_reports(&diff, &reports, &JacocoParser::new(&[])).expect("inputs");
             assert_eq!(changed.len(), 1);
             assert_eq!(changed[0].changed_lines, [1]);
             assert!(store
                 .file_coverage("shared.rs")
                 .is_ok_and(|file| file.is_some()));
 
-            let error = load_diff_and_reports(&diff, &broken).err().expect("error");
+            let error = load_diff_and_reports(&diff, &broken, &JacocoParser::new(&[]))
+                .err()
+                .expect("error");
             assert!(error.contains("broken.xml"), "{error}");
 
             // With two errors, the one in the diff is reported.
             let diff = dir.write("b.diff", &format!("{padding}\nno diff\n"));
-            let error = load_diff_and_reports(&diff, &broken).err().expect("error");
+            let error = load_diff_and_reports(&diff, &broken, &JacocoParser::new(&[]))
+                .err()
+                .expect("error");
             assert!(error.starts_with("Failed to parse diff file"), "{error}");
         }
     }
@@ -401,7 +425,8 @@ mod tests {
             .collect();
 
         for threads in [1, 2, 4, 30] {
-            let store = read_with_threads(&as_paths(&files), threads).expect("store");
+            let store = read_with_threads(&as_paths(&files), threads, &JacocoParser::new(&[]))
+                .expect("store");
             assert_eq!(store.files.len(), 21, "{threads}");
             let shared = store.get("shared.rs").expect("shared");
             assert_eq!(shared.measured_lines(), (1..=21).collect::<Vec<_>>());
@@ -428,12 +453,13 @@ mod tests {
         files.push(dir.write("cut.xml", "<coverage><packages>"));
 
         for _ in 0..20 {
-            let expected = read_with_threads(&as_paths(&files), 1).err();
+            let expected = read_with_threads(&as_paths(&files), 1, &JacocoParser::new(&[])).err();
             assert!(expected
                 .as_ref()
                 .is_some_and(|message| message.contains("first.xml")));
             for threads in [2, 4, 30] {
-                let error = read_with_threads(&as_paths(&files), threads).err();
+                let error =
+                    read_with_threads(&as_paths(&files), threads, &JacocoParser::new(&[])).err();
                 assert_eq!(error, expected, "{threads}");
             }
         }
@@ -465,7 +491,8 @@ mod tests {
         let file = dir.write("report.xml", &report(1));
         let other_name = dir.0.join(".").join("report.xml");
 
-        let store = load_coverage_files(&[file, other_name]).expect("store");
+        let store =
+            load_coverage_files(&[file, other_name], &JacocoParser::new(&[])).expect("store");
         assert_eq!(store.files.len(), 2);
     }
 }

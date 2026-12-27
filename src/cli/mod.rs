@@ -193,6 +193,15 @@ pub struct CliOptions {
     #[arg(skip)]
     pub skip_coverage_paths: Vec<Regex>,
     #[arg(
+        long = "src-roots",
+        value_name = "DIRECTORY",
+        help = "Source directories of the files in JaCoCo reports; repeatable or comma-separated",
+        action = clap::ArgAction::Append,
+        value_delimiter = ',',
+        value_hint = ValueHint::DirPath
+    )]
+    pub src_roots: Vec<PathBuf>,
+    #[arg(
         long = "output",
         id = "output",
         value_name = "FORMAT=PATH",

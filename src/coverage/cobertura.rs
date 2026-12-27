@@ -130,7 +130,10 @@ impl CoverageParser for CoberturaParser {
     }
 }
 
-fn read_attribute(event: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Result<Option<String>> {
+pub(super) fn read_attribute(
+    event: &quick_xml::events::BytesStart<'_>,
+    key: &[u8],
+) -> Result<Option<String>> {
     for attr in event.attributes() {
         let attr = attr.map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
         if attr.key.as_ref() == key {
