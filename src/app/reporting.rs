@@ -61,6 +61,14 @@ pub(crate) fn write_reports(
                     .map_err(AppError::usage)?;
                 eprintln!("Success: GitLab report written to {}.", path.display());
             }
+            cli::OutputFormat::Html => {
+                let path = output_plan
+                    .path_for(format)
+                    .expect("html output path present");
+                let generator = report::HtmlReportGenerator { sources: &sources };
+                write_report_to_path(&generator, report, path, "HTML").map_err(AppError::usage)?;
+                eprintln!("Success: HTML report written to {}.", path.display());
+            }
             cli::OutputFormat::Json => {
                 let path = output_plan
                     .path_for(format)

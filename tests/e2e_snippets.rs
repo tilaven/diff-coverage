@@ -112,3 +112,22 @@ fn markdown_report_has_the_code() {
     assert_eq!(report.matches("\n```\n").count(), 4, "{report}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn html_report_has_the_escaped_code() {
+    let dir = repository("html");
+    let path = dir.join("report.html");
+    let target = format!("html={}", path.display());
+    run(&dir, &dir, &["--output", &target]);
+
+    let report = std::fs::read_to_string(&path).expect("read report");
+    assert!(report.starts_with("<!DOCTYPE html>"));
+    assert!(report.ends_with("</html>\n"));
+    assert_eq!(
+        report.matches("<span class=\"line uncovered\">").count(),
+        2,
+        "{report}"
+    );
+    assert!(report.contains("x2 = &quot;&lt;`2`&gt;&quot;"), "{report}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

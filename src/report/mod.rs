@@ -1,6 +1,7 @@
 pub mod console;
 pub mod github;
 pub mod gitlab_code_quality;
+pub mod html;
 pub mod json;
 pub mod markdown;
 pub mod snippets;
@@ -15,6 +16,7 @@ use crate::util::io::PieceWriter;
 pub use console::CliReportGenerator;
 pub use github::GithubReportGenerator;
 pub use gitlab_code_quality::GitlabReportGenerator;
+pub use html::HtmlReportGenerator;
 pub use json::JsonReportGenerator;
 pub use markdown::MarkdownReportGenerator;
 pub use snippets::SourceDirs;
