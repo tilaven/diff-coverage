@@ -32,6 +32,9 @@ diff-coverage coverage.xml --diff-file diff.diff --output json=diff-cover.json -
 # Show the code of uncovered lines
 diff-coverage coverage.xml --diff-file diff.diff --show-uncovered
 
+# Report with the code of uncovered lines, for example for the summary of a GitHub Actions job
+diff-coverage coverage.xml --diff-file diff.diff --output markdown=diff-cover.md
+
 # Mark uncovered lines in a pull request from GitHub Actions
 diff-coverage coverage.xml --diff-file diff.diff --output github --output summary
 
@@ -53,8 +56,8 @@ Coverage reports can be in the Cobertura, Clover or LCOV format. The format is r
 - <a id="fail-under"></a>`--fail-under <PERCENT>`: minimum acceptable diff coverage
 - <a id="missing-coverage"></a>`--missing-coverage <MODE>`: how to handle files missing from coverage (uncovered or ignore, default: ignore)
 - <a id="skip-coverage-path"></a>`--skip-coverage-path <REGEX>`: regex of file paths to skip from uncovered line calculations (repeatable or comma-separated)
-- <a id="output"></a>`--output <FORMAT=PATH>`: output target(s), repeatable or comma‑separated Formats: cli, summary, github, gitlab, json (note: cli, summary and github don’t take a path)
-- <a id="show-uncovered"></a>`--show-uncovered`: show the code of uncovered lines in the cli output. It is read from the files in the git repository or the current directory, so they have to be the version that the diff leads to
+- <a id="output"></a>`--output <FORMAT=PATH>`: output target(s), repeatable or comma‑separated Formats: cli, summary, github, gitlab, json, markdown (note: cli, summary and github don’t take a path)
+- <a id="show-uncovered"></a>`--show-uncovered`: show the code of uncovered lines in the cli output (markdown always has it). It is read from the files in the git repository or the current directory, so they have to be the version that the diff leads to
 - <a id="annotation-level"></a>`--annotation-level <LEVEL>`: how GitHub shows the annotations of `--output github` (notice, warning or error, default: warning)
 - <a id="help"></a>`-h, --help`: show help
 - <a id="version"></a>`-V, --version`: show version

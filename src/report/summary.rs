@@ -55,6 +55,7 @@ mod tests {
             total_changed: 1,
             total_covered: 1,
             uncovered_files: Vec::new(),
+            covered_files: Vec::new(),
             skipped_files: vec![SkippedFile {
                 path: "pkg/mongodb/client.go".to_string(),
                 pattern: "^pkg/mongodb".to_string(),

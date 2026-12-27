@@ -69,6 +69,15 @@ pub(crate) fn write_reports(
                 write_report_to_path(&generator, report, path, "JSON").map_err(AppError::usage)?;
                 eprintln!("Success: JSON report written to {}.", path.display());
             }
+            cli::OutputFormat::Markdown => {
+                let path = output_plan
+                    .path_for(format)
+                    .expect("markdown output path present");
+                let generator = report::MarkdownReportGenerator { sources: &sources };
+                write_report_to_path(&generator, report, path, "Markdown")
+                    .map_err(AppError::usage)?;
+                eprintln!("Success: Markdown report written to {}.", path.display());
+            }
         }
     }
 

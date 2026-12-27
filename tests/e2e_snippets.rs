@@ -89,3 +89,26 @@ fn says_when_the_source_file_is_missing() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn markdown_report_has_the_code() {
+    let dir = repository("markdown");
+    let path = dir.join("report.md");
+    run(
+        &dir,
+        &dir,
+        &["--output", &format!("markdown={}", path.display())],
+    );
+
+    let report = std::fs::read_to_string(&path).expect("read report");
+    assert!(
+        report.starts_with(
+            "# Diff coverage\n\n**33.33%** of changed lines are covered (1/3).\n\n\
+             | File | Coverage | Uncovered lines |\n|---|---:|---|\n| `src/a.py` | 33.33% | 2, 20 |\n\n\
+             ## `src/a.py`\n\n```\n      1 | x1 = \"<`1`>\"\n!     2 | x2 = \"<`2`>\"\n"
+        ),
+        "{report}"
+    );
+    assert_eq!(report.matches("\n```\n").count(), 4, "{report}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

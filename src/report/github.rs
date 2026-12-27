@@ -70,6 +70,7 @@ mod tests {
                 covered_lines: 0,
                 changed_lines: uncovered_lines.len(),
             }],
+            covered_files: Vec::new(),
             skipped_files: Vec::new(),
         };
         let mut out = Vec::new();
