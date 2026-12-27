@@ -2,7 +2,10 @@ use std::io::{BufReader, Error, ErrorKind, Read, Result};
 use std::path::{Component, Path, PathBuf};
 
 use super::store::source_key;
-use super::{detect_format, parse_u32_lossy, CoverageParser, CoverageSink, Format};
+use super::{
+    detect_format, parse_plain_number, parse_u32_lossy, visit_plain_attributes, CoverageParser,
+    CoverageSink, Format,
+};
 use crate::util::path::{current_dir, normalize_path};
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -126,7 +129,26 @@ fn read_attribute(event: &quick_xml::events::BytesStart<'_>, key: &[u8]) -> Resu
     Ok(None)
 }
 
+/// Fast path of `read_line_attributes`, `None` if the line needs the full one.
+fn read_plain_line(attributes: &[u8]) -> Option<Option<(u32, u32)>> {
+    let mut number = None;
+    let mut hits = None;
+    visit_plain_attributes(attributes, |name, value| {
+        match name {
+            b"number" => number = Some(parse_plain_number(value)?),
+            b"hits" => hits = Some(parse_plain_number(value)?),
+            _ => {}
+        }
+        Some(())
+    })?;
+    Some(number.zip(hits))
+}
+
 fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Option<(u32, u32)>> {
+    if let Some(line) = read_plain_line(event.attributes_raw()) {
+        return Ok(line);
+    }
+
     let mut number: Option<u32> = None;
     let mut hits: Option<u32> = None;
 
@@ -275,6 +297,95 @@ mod tests {
             .expect("file coverage");
         assert_eq!(coverage.measured_lines(), vec![3]);
         assert_eq!(coverage.covered_lines(), vec![3]);
+    }
+
+    /// The measured line of a report with one `<line>`, and whether it is covered.
+    fn read_line(attributes: &[u8]) -> Result<Option<(u32, bool)>, String> {
+        let xml = [
+            b"<coverage><class filename=\"a\"><line".as_slice(),
+            attributes,
+            b"/></class></coverage>",
+        ]
+        .concat();
+        let mut store = CoverageStore::default();
+        CoberturaParser
+            .parse(Cursor::new(xml), &mut store)
+            .map_err(|err| err.to_string())?;
+        let coverage = store.file_coverage("a").expect("lookup").expect("file");
+        let line = coverage.measured_lines().first().copied();
+        Ok(line.map(|line| (line, coverage.is_covered(line))))
+    }
+
+    #[test]
+    fn reads_line_attributes_however_they_are_written() {
+        for (attributes, expected) in [
+            (r#" number="12" hits="3""#, Some((12, true))),
+            (
+                r#" number="12" hits="0" branch="false" "#,
+                Some((12, false)),
+            ),
+            (r#" hits="1" number="007""#, Some((7, true))),
+            (r#" branch="a&b" hits="1" number="7""#, Some((7, true))),
+            (r#" number='12' hits='3'"#, Some((12, true))),
+            ("\n\tnumber = \"12\"\r\n hits=\"3\"\n", Some((12, true))),
+            (r#" number="12"hits="3""#, Some((12, true))),
+            (r#" number="&#49;2" hits="&#x30;""#, Some((12, false))),
+            (r#" number="+5" hits="+0""#, Some((5, false))),
+            (r#" number="5" hits="1e3""#, Some((5, true))),
+            (r#" number="5" hits="0.4""#, Some((5, false))),
+            (r#" number="5" hits="-1""#, Some((5, false))),
+            (r#" number="4294967295" hits="1""#, Some((u32::MAX, true))),
+            (r#" number="4294967296" hits="1""#, None),
+            (r#" number="5" hits="4294967296""#, Some((5, true))),
+            (r#" number="1e3" hits="1""#, None),
+            (r#" number=" 5" hits="1""#, None),
+            (r#" number="5" hits="1 ""#, None),
+            (r#" number="" hits="1""#, None),
+            (r#" number="5" hits="""#, None),
+            (r#" number="٣" hits="1""#, None),
+            (r#" number="5""#, None),
+            (r#" x:number="5" hits="1""#, None),
+            (
+                r#" a="" b="" c="" d="" e="" f="" g="" h="" i="" number="5" hits="1""#,
+                Some((5, true)),
+            ),
+        ] {
+            assert_eq!(
+                read_line(attributes.as_bytes()),
+                Ok(expected),
+                "{attributes}"
+            );
+        }
+    }
+
+    #[test]
+    fn reports_the_first_error_in_line_attributes() {
+        for (attributes, expected) in [
+            (
+                &br#" number="1" number="1" hits"#[..],
+                "duplicated attribute",
+            ),
+            (br#" number="1" hits="1" a="" a="""#, "duplicated attribute"),
+            (br#" number="1" hits="&x;" hits="1""#, "unrecognized entity"),
+            (
+                br#" number="1" hits="1" a"#,
+                "must be directly followed by `=`",
+            ),
+            (
+                br#" number="1" hits="1" a="#,
+                "`=` must be followed by an attribute value",
+            ),
+            (br#" number="1" hits=1"#, "must be enclosed"),
+            (b" number=\"1\" hits=\"\xff\" a", "utf-8"),
+        ] {
+            let err = read_line(attributes).expect_err(expected);
+            assert!(err.contains(expected), "{err}");
+        }
+        // The value of an attribute that is not used is not decoded.
+        assert_eq!(
+            read_line(b" number=\"1\" hits=\"1\" a=\"\xff&\""),
+            Ok(Some((1, true)))
+        );
     }
 
     #[test]

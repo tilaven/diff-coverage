@@ -100,6 +100,45 @@ pub(crate) fn parse_u32_lossy(value: &str) -> Option<u32> {
     })
 }
 
+/// Visits the attributes of a tag written the usual way: ` name="value"` with one space.
+/// Returns `None` for anything else, for repeated names and when `visit` does. Then the
+/// caller has to start again with quick-xml, which also reports the errors.
+pub(crate) fn visit_plain_attributes<'a>(
+    mut rest: &'a [u8],
+    mut visit: impl FnMut(&'a [u8], &'a [u8]) -> Option<()>,
+) -> Option<()> {
+    let mut names: [&[u8]; 8] = [b""; 8];
+    let mut count = 0;
+
+    while !matches!(rest, b"" | b" ") {
+        let attribute = rest.strip_prefix(b" ")?;
+        let name_end = attribute
+            .iter()
+            .position(|byte| matches!(byte, b'=' | b' ' | b'\t' | b'\r' | b'\n'))?;
+        let (name, value) = attribute.split_at(name_end);
+        let value = value.strip_prefix(b"=\"")?;
+        let value_end = value.iter().position(|&byte| byte == b'"')?;
+        if name.is_empty() || count == names.len() || names[..count].contains(&name) {
+            return None;
+        }
+        names[count] = name;
+        count += 1;
+        visit(name, &value[..value_end])?;
+        rest = &value[value_end + 1..];
+    }
+    Some(())
+}
+
+/// A number of up to 9 ASCII digits, which always fits. `None` means "not that simple",
+/// not "invalid".
+pub(crate) fn parse_plain_number(value: &[u8]) -> Option<u32> {
+    if value.is_empty() || value.len() > 9 || !value.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let digits = value.iter().map(|&digit| u32::from(digit - b'0'));
+    Some(digits.fold(0, |number, digit| number * 10 + digit))
+}
+
 pub fn analyze_changed_coverage(
     changed_files: &[ChangedFile],
     coverage: &CoverageStore,
@@ -188,7 +227,9 @@ pub fn analyze_changed_coverage(
 
 #[cfg(test)]
 mod tests {
-    use super::{analyze_changed_coverage, detect_format, Format};
+    use super::{
+        analyze_changed_coverage, detect_format, parse_plain_number, visit_plain_attributes, Format,
+    };
     use crate::coverage::store::CoverageStore;
     use crate::coverage::CoverageSink;
     use crate::diff::types::ChangedFile;
@@ -217,6 +258,49 @@ mod tests {
             let xml = format!("{prefix}<?xml version=\"1.0\"?><coverage><packages/></coverage>");
             let format = detect_format(xml.as_bytes()).expect("detect");
             assert!(format == Some(Format::Cobertura), "{prefix:?}");
+        }
+    }
+
+    #[test]
+    fn visits_only_plain_attributes() {
+        fn visit(attributes: &str) -> Option<Vec<(&[u8], &[u8])>> {
+            let mut visited = Vec::new();
+            visit_plain_attributes(attributes.as_bytes(), |name, value| {
+                visited.push((name, value));
+                Some(())
+            })?;
+            Some(visited)
+        }
+
+        assert_eq!(visit(""), Some(vec![]));
+        for plain in [r#" a="1" b="x = 'y'""#, r#" a="1" b="x = 'y'" "#] {
+            let expected: [(&[u8], &[u8]); 2] = [(b"a", b"1"), (b"b", b"x = 'y'")];
+            assert_eq!(visit(plain).as_deref(), Some(&expected[..]), "{plain}");
+        }
+        for other in [
+            r#"a="1""#,
+            r#"  a="1""#,
+            "\na=\"1\"",
+            r#" a ="1""#,
+            r#" a= "1""#,
+            r#" a='1'"#,
+            r#" a="1"b="2""#,
+            r#" a="1" a="1""#,
+            r#" ="1""#,
+            r#" a="1"#,
+            " a",
+        ] {
+            assert_eq!(visit(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn parses_only_plain_numbers() {
+        assert_eq!(parse_plain_number(b"0"), Some(0));
+        assert_eq!(parse_plain_number(b"012"), Some(12));
+        assert_eq!(parse_plain_number(b"999999999"), Some(999_999_999));
+        for other in ["", "1000000000", "+5", "-1", " 1", "1e3", "&#49;", "٣"] {
+            assert_eq!(parse_plain_number(other.as_bytes()), None, "{other}");
         }
     }
 
