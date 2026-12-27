@@ -1,0 +1,91 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const REPORT: &str = r#"<coverage><packages><package><classes><class filename="src/a.py"><lines>
+<line number="1" hits="1"/><line number="2" hits="0"/><line number="20" hits="0"/>
+</lines></class></classes></package></packages></coverage>"#;
+
+/// A repository in which lines 2 and 20 of the changed `src/a.py` are uncovered.
+fn repository(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "diff_coverage_snippets_{name}_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    for child in [".git", "src"] {
+        std::fs::create_dir_all(dir.join(child)).expect("create dir");
+    }
+    let source: String = (1..=22)
+        .map(|line| format!("x{line} = \"<`{line}`>\"\n"))
+        .collect();
+    let diff = format!(
+        "+++ b/src/a.py\n@@ -0,0 +1,22 @@\n+{}",
+        source.trim_end().replace('\n', "\n+")
+    );
+    std::fs::write(dir.join("src/a.py"), source).expect("write source");
+    std::fs::write(dir.join("changes.diff"), diff).expect("write diff");
+    std::fs::write(dir.join("report.xml"), REPORT).expect("write report");
+    dir
+}
+
+/// Runs the binary in `current_dir` and returns what it prints.
+fn run(repository: &Path, current_dir: &Path, args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_diff-coverage"))
+        .current_dir(current_dir)
+        .arg(repository.join("report.xml"))
+        .arg("--diff-file")
+        .arg(repository.join("changes.diff"))
+        .args(args)
+        .output()
+        .expect("run diff-coverage");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("utf8")
+}
+
+#[test]
+fn shows_code_of_uncovered_lines_only_when_asked() {
+    let dir = repository("cli");
+    let plain = run(&dir, &dir, &[]);
+    let expected = format!(
+        r#"{plain}
+--- src/a.py ---
+      1 | x1 = "<`1`>"
+!     2 | x2 = "<`2`>"
+      3 | x3 = "<`3`>"
+      4 | x4 = "<`4`>"
+      5 | x5 = "<`5`>"
+      6 | x6 = "<`6`>"
+...
+     16 | x16 = "<`16`>"
+     17 | x17 = "<`17`>"
+     18 | x18 = "<`18`>"
+     19 | x19 = "<`19`>"
+!    20 | x20 = "<`20`>"
+     21 | x21 = "<`21`>"
+     22 | x22 = "<`22`>"
+"#
+    );
+
+    assert!(!plain.contains("x2 ="), "{plain}");
+    assert_eq!(run(&dir, &dir, &["--show-uncovered"]), expected);
+    let from_subdirectory = run(&dir, &dir.join("src"), &["--show-uncovered"]);
+    assert_eq!(from_subdirectory, expected);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn says_when_the_source_file_is_missing() {
+    let dir = repository("missing");
+    std::fs::remove_file(dir.join("src/a.py")).expect("remove source");
+
+    let stdout = run(&dir, &dir, &["--show-uncovered"]);
+    assert!(
+        stdout.ends_with("\n--- src/a.py ---\n(source file not found)\n"),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

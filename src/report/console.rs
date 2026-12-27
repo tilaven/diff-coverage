@@ -2,6 +2,7 @@ use std::io::{BufWriter, Write};
 
 use owo_colors::OwoColorize;
 
+use super::snippets::{Snippet, SourceDirs};
 use super::{format_line_range, format_percent, line_ranges, CoverageReport, ReportGenerator};
 
 pub fn render_to<W: Write + ?Sized>(
@@ -71,13 +72,59 @@ pub fn render_to<W: Write + ?Sized>(
     out.flush()
 }
 
-pub struct CliReportGenerator {
-    pub use_color: bool,
+/// Writes the code of the uncovered lines, marked with `!`.
+fn render_snippets_to<W: Write + ?Sized>(
+    report: &CoverageReport,
+    sources: &SourceDirs,
+    out: &mut W,
+    use_color: bool,
+) -> std::io::Result<()> {
+    let mut out = BufWriter::new(out);
+    for file in &report.uncovered_files {
+        writeln!(out)?;
+        writeln!(out, "--- {} ---", file.path)?;
+        match sources.snippets(file) {
+            Some(snippets) => {
+                for (index, snippet) in snippets.iter().enumerate() {
+                    if index > 0 {
+                        writeln!(out, "...")?;
+                    }
+                    write_snippet(snippet, &mut out, use_color)?;
+                }
+            }
+            None => writeln!(out, "(source file not found)")?,
+        }
+    }
+    out.flush()
 }
 
-impl ReportGenerator for CliReportGenerator {
+fn write_snippet(snippet: &Snippet, out: &mut dyn Write, use_color: bool) -> std::io::Result<()> {
+    for line in &snippet.lines {
+        let marker = if line.is_uncovered { '!' } else { ' ' };
+        let text = format!("{marker} {:>5} | {}", line.number, line.text);
+        if line.is_uncovered && use_color {
+            writeln!(out, "{}", text.red())?;
+        } else {
+            writeln!(out, "{text}")?;
+        }
+    }
+    Ok(())
+}
+
+pub struct CliReportGenerator<'a> {
+    pub use_color: bool,
+    /// Where to find the code of uncovered lines, if it is wanted.
+    pub sources: Option<&'a SourceDirs>,
+}
+
+impl ReportGenerator for CliReportGenerator<'_> {
     fn write_report(&self, report: &CoverageReport, out: &mut dyn Write) -> Result<(), String> {
-        render_to(report, out, self.use_color).map_err(|err| err.to_string())
+        render_to(report, out, self.use_color).map_err(|err| err.to_string())?;
+        if let Some(sources) = self.sources {
+            render_snippets_to(report, sources, out, self.use_color)
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
     }
 }
 

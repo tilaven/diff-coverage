@@ -2,6 +2,7 @@ pub mod console;
 pub mod github;
 pub mod gitlab_code_quality;
 pub mod json;
+pub mod snippets;
 pub mod summary;
 
 use std::io::Write;
@@ -14,6 +15,7 @@ pub use console::CliReportGenerator;
 pub use github::GithubReportGenerator;
 pub use gitlab_code_quality::GitlabReportGenerator;
 pub use json::JsonReportGenerator;
+pub use snippets::SourceDirs;
 pub use summary::SummaryReportGenerator;
 
 #[derive(Debug)]

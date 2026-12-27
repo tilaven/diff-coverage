@@ -135,6 +135,8 @@ pub struct CliOptions {
         value_parser = parse_output_target
     )]
     pub outputs: Vec<OutputTarget>,
+    #[arg(long, help = "Show the code of uncovered lines in the cli output")]
+    pub show_uncovered: bool,
     #[arg(
         long,
         value_name = "LEVEL",
