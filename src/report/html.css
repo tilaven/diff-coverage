@@ -4,6 +4,8 @@
   --border: light-dark(#d1d9e0, #3d444d);
   --uncovered: light-dark(#ffebe9, #4a2023);
   --uncovered-edge: light-dark(#cf222e, #f85149);
+  --covered: light-dark(#e6ffec, #12361f);
+  --covered-edge: light-dark(#1a7f37, #3fb950);
 }
 body {
   margin: 2rem auto;
@@ -31,6 +33,7 @@ pre {
 code { display: block; width: max-content; min-width: 100%; }
 .line { display: block; border-left: 4px solid transparent; padding-right: 1rem; }
 .uncovered { background: var(--uncovered); border-color: var(--uncovered-edge); }
+.covered { background: var(--covered); border-color: var(--covered-edge); }
 .number {
   display: inline-block;
   min-width: 4rem;

@@ -249,6 +249,11 @@ pub struct CliOptions {
     pub show_uncovered: bool,
     #[arg(
         long,
+        help = "Only for --output html=PATH: show the code of covered lines too, in green"
+    )]
+    pub html_show_covered: bool,
+    #[arg(
+        long,
         value_name = "LEVEL",
         default_value = "warning",
         help = "How GitHub shows the annotations of --output github"
@@ -404,12 +409,20 @@ fn unused_options(
     outputs: &[OutputTarget],
 ) -> Vec<(&'static str, &'static str)> {
     let mut unused = Vec::new();
-    for (id, option, format, output) in [(
-        "json_all_files",
-        "--json-all-files",
-        OutputFormat::Json,
-        "--output json=PATH",
-    )] {
+    for (id, option, format, output) in [
+        (
+            "json_all_files",
+            "--json-all-files",
+            OutputFormat::Json,
+            "--output json=PATH",
+        ),
+        (
+            "html_show_covered",
+            "--html-show-covered",
+            OutputFormat::Html,
+            "--output html=PATH",
+        ),
+    ] {
         let is_given = matches.value_source(id) == Some(ValueSource::CommandLine);
         if is_given && !outputs.iter().any(|target| target.format == format) {
             unused.push((option, output));
@@ -719,6 +732,20 @@ mod tests {
         assert_eq!(skip_patterns("a,"), ["a"]);
         assert_eq!(skip_patterns(",a,,b"), ["a", "b"]);
         assert!(skip_patterns(",").is_empty());
+    }
+
+    #[test]
+    fn parses_html_show_covered() {
+        let parse = |args: &[&str]| super::parse_args(args.iter().map(OsString::from));
+        assert!(!parse(&["bin", "cov.xml"]).expect("parse").html_show_covered);
+        let options = parse(&["bin", "cov.xml", "--html-show-covered"]).expect("parse");
+        assert!(options.html_show_covered);
+        assert_eq!(
+            options.unused_options,
+            [("--html-show-covered", "--output html=PATH")]
+        );
+        let args = ["bin", "cov.xml", "--html-show-covered", "--output=html=a"];
+        assert!(parse(&args).expect("parse").unused_options.is_empty());
     }
 
     #[test]

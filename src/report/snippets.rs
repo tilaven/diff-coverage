@@ -7,10 +7,11 @@ use std::path::{Component, Path, PathBuf};
 use super::UncoveredFile;
 use crate::util::io::BUFFER_SIZE;
 
-/// How many lines to show before and after an uncovered one.
+/// How many lines to show before and after a marked one.
 const CONTEXT_LINES: u32 = 4;
 
-/// Lines of a source file that follow each other, at least one of them uncovered.
+/// Lines of a source file that follow each other, at least one of them marked as covered or
+/// uncovered.
 #[derive(Debug, Default, PartialEq)]
 pub struct Snippet {
     pub lines: Vec<SnippetLine>,
@@ -21,6 +22,8 @@ pub struct SnippetLine {
     pub number: u32,
     pub text: String,
     pub is_uncovered: bool,
+    /// Set only by `snippets_with_covered`.
+    pub is_covered: bool,
 }
 
 /// The directories that the paths of a diff can be relative to.
@@ -35,9 +38,20 @@ impl SourceDirs {
 
     /// The code around the uncovered lines, or `None` if the source file cannot be read.
     pub fn snippets(&self, file: &UncoveredFile) -> Option<Vec<Snippet>> {
-        let source = self.open(&file.path)?;
+        self.snippets_with_covered(&file.path, &file.uncovered_lines, &[])
+    }
+
+    /// The code around the uncovered and the covered lines, or `None` if the source file cannot
+    /// be read.
+    pub fn snippets_with_covered(
+        &self,
+        path: &str,
+        uncovered_lines: &[u32],
+        covered_lines: &[u32],
+    ) -> Option<Vec<Snippet>> {
+        let source = self.open(path)?;
         let reader = BufReader::with_capacity(BUFFER_SIZE, source);
-        read_snippets(reader, &file.uncovered_lines).ok()
+        read_snippets(reader, uncovered_lines, covered_lines).ok()
     }
 
     fn open(&self, path: &str) -> Option<File> {
@@ -68,11 +82,18 @@ fn is_source_path(path: &Path) -> bool {
         .all(|part| matches!(part, Component::Normal(name) if name != ".git"))
 }
 
-fn read_snippets(mut source: impl BufRead, uncovered_lines: &[u32]) -> io::Result<Vec<Snippet>> {
+fn read_snippets(
+    mut source: impl BufRead,
+    uncovered_lines: &[u32],
+    covered_lines: &[u32],
+) -> io::Result<Vec<Snippet>> {
+    let mut marked_lines = [uncovered_lines, covered_lines].concat();
+    marked_lines.sort_unstable();
+
     let mut snippets = Vec::new();
     let mut bytes = Vec::new();
     let mut number = 0;
-    for (first, last) in snippet_ranges(uncovered_lines) {
+    for (first, last) in snippet_ranges(&marked_lines) {
         let mut snippet = Snippet::default();
         while number < last {
             bytes.clear();
@@ -85,11 +106,13 @@ fn read_snippets(mut source: impl BufRead, uncovered_lines: &[u32]) -> io::Resul
                     number,
                     text: printable(&bytes),
                     is_uncovered: uncovered_lines.binary_search(&number).is_ok(),
+                    is_covered: covered_lines.binary_search(&number).is_ok(),
                 });
             }
         }
         // The file can be shorter than it was when the diff was made.
-        if snippet.lines.iter().any(|line| line.is_uncovered) {
+        let mut lines = snippet.lines.iter();
+        if lines.any(|line| line.is_uncovered || line.is_covered) {
             snippets.push(snippet);
         }
     }
@@ -97,9 +120,9 @@ fn read_snippets(mut source: impl BufRead, uncovered_lines: &[u32]) -> io::Resul
 }
 
 /// The first and last line of each snippet. Snippets that would touch become one.
-fn snippet_ranges(uncovered_lines: &[u32]) -> Vec<(u32, u32)> {
+fn snippet_ranges(marked_lines: &[u32]) -> Vec<(u32, u32)> {
     let mut ranges: Vec<(u32, u32)> = Vec::new();
-    for &line in uncovered_lines {
+    for &line in marked_lines {
         let first = line.saturating_sub(CONTEXT_LINES).max(1);
         let end = line.saturating_add(CONTEXT_LINES);
         match ranges.last_mut() {
@@ -177,7 +200,7 @@ mod tests {
     #[test]
     fn reads_lines_around_uncovered_ones() {
         let source: String = (1..=30).map(|line| format!("line {line}\n")).collect();
-        let snippets = read_snippets(source.as_bytes(), &[2, 3, 28, 40]).expect("read");
+        let snippets = read_snippets(source.as_bytes(), &[2, 3, 28, 40], &[]).expect("read");
 
         let numbers: Vec<Vec<u32>> = snippets
             .iter()
@@ -190,13 +213,37 @@ mod tests {
         for line in snippets.iter().flat_map(|snippet| &snippet.lines) {
             assert_eq!(line.text, format!("line {}", line.number));
             assert_eq!(line.is_uncovered, [2, 3, 28].contains(&line.number));
+            assert!(!line.is_covered);
         }
     }
 
     #[test]
+    fn reads_lines_around_covered_ones() {
+        let source = "line\n".repeat(30);
+        let snippets = read_snippets(source.as_bytes(), &[8], &[3, 7, 25]).expect("read");
+
+        let marks: Vec<String> =
+            snippets
+                .iter()
+                .map(|snippet| {
+                    let marks = snippet.lines.iter().map(|line| {
+                        match (line.is_uncovered, line.is_covered) {
+                            (true, false) => '!',
+                            (false, true) => '+',
+                            _ => ' ',
+                        }
+                    });
+                    marks.collect()
+                })
+                .collect();
+        assert_eq!(marks, ["  +   +!    ", "    +    "]);
+        assert_eq!(snippets[1].lines[0].number, 21);
+    }
+
+    #[test]
     fn skips_lines_that_the_file_no_longer_has() {
-        assert_eq!(read_snippets(&b"a\nb"[..], &[4]).expect("read"), []);
-        assert_eq!(read_snippets(&b""[..], &[1]).expect("read"), []);
+        assert_eq!(read_snippets(&b"a\nb"[..], &[4], &[]).expect("read"), []);
+        assert_eq!(read_snippets(&b""[..], &[1], &[]).expect("read"), []);
     }
 
     #[test]

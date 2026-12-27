@@ -23,78 +23,116 @@ const HEAD: &str = concat!(
 /// Writes a page that can be opened in a browser or kept as a CI artifact.
 pub struct HtmlReportGenerator<'a> {
     pub sources: &'a SourceDirs,
+    /// Whether to show the code of covered lines too. Needs a report that lists them.
+    pub show_covered: bool,
 }
 
 impl ReportGenerator for HtmlReportGenerator<'_> {
     fn write_report(&self, report: &CoverageReport, out: &mut dyn Write) -> Result<(), String> {
-        write_html(report, self.sources, out).map_err(|err| err.to_string())
+        self.write_page(report, out).map_err(|err| err.to_string())
     }
 }
 
-fn write_html(
-    report: &CoverageReport,
-    sources: &SourceDirs,
-    out: &mut dyn Write,
-) -> std::io::Result<()> {
-    let mut out = PieceWriter::new(out);
-    out.write_all(HEAD.as_bytes())?;
-    if report.total_changed == 0 {
-        writeln!(out, "<p>No changed line has coverage information.</p>")?;
-    } else {
+impl HtmlReportGenerator<'_> {
+    fn write_page(&self, report: &CoverageReport, out: &mut dyn Write) -> std::io::Result<()> {
+        let mut out = PieceWriter::new(out);
+        out.write_all(HEAD.as_bytes())?;
+        if report.total_changed == 0 {
+            writeln!(out, "<p>No changed line has coverage information.</p>")?;
+        } else {
+            writeln!(
+                out,
+                "<p><strong>{}</strong> of changed lines are covered ({}/{}).</p>",
+                format_percent(report.coverage_percent()),
+                report.total_covered,
+                report.total_changed
+            )?;
+            self.write_file_table(report, &mut out)?;
+        }
+
+        if !report.skipped_files.is_empty() {
+            writeln!(out, "<p>Skipped files (matched --skip-coverage-path):</p>")?;
+            writeln!(out, "<ul>")?;
+            for skipped in &report.skipped_files {
+                let (path, pattern) = (escape(&skipped.path), escape(&skipped.pattern));
+                writeln!(out, "<li>{path} (matched {pattern})</li>")?;
+            }
+            writeln!(out, "</ul>")?;
+        }
+
+        for (index, file) in report.uncovered_files.iter().enumerate() {
+            let covered_lines = if self.show_covered {
+                &file.covered_line_numbers[..]
+            } else {
+                &[]
+            };
+            self.write_file(
+                index,
+                &file.path,
+                &file.uncovered_lines,
+                covered_lines,
+                &mut out,
+            )?;
+        }
+        if self.show_covered {
+            for (index, file) in (report.uncovered_files.len()..).zip(&report.covered_files) {
+                self.write_file(index, &file.path, &[], &file.covered_line_numbers, &mut out)?;
+            }
+        }
+        writeln!(out, "</body>\n</html>")?;
+        out.flush()
+    }
+
+    fn write_file_table(
+        &self,
+        report: &CoverageReport,
+        out: &mut dyn Write,
+    ) -> std::io::Result<()> {
         writeln!(
             out,
-            "<p><strong>{}</strong> of changed lines are covered ({}/{}).</p>",
-            format_percent(report.coverage_percent()),
-            report.total_covered,
-            report.total_changed
+            "<table>\n<tr><th>File</th><th>Coverage</th><th>Uncovered lines</th></tr>"
         )?;
-        write_file_table(report, &mut out)?;
-    }
-
-    if !report.skipped_files.is_empty() {
-        writeln!(out, "<p>Skipped files (matched --skip-coverage-path):</p>")?;
-        writeln!(out, "<ul>")?;
-        for skipped in &report.skipped_files {
-            let (path, pattern) = (escape(&skipped.path), escape(&skipped.pattern));
-            writeln!(out, "<li>{path} (matched {pattern})</li>")?;
+        for (index, file) in report.uncovered_files.iter().enumerate() {
+            writeln!(
+                out,
+                "<tr><td><a href=\"#file-{index}\">{}</a></td><td>{}</td><td>{}</td></tr>",
+                escape(&file.path),
+                format_percent(file.coverage_percent()),
+                format_line_ranges(&file.uncovered_lines)
+            )?;
         }
-        writeln!(out, "</ul>")?;
+        for (index, file) in (report.uncovered_files.len()..).zip(&report.covered_files) {
+            let mut path = escape(&file.path);
+            if self.show_covered {
+                path = format!("<a href=\"#file-{index}\">{path}</a>");
+            }
+            writeln!(out, "<tr><td>{path}</td><td>100.00%</td><td></td></tr>")?;
+        }
+        writeln!(out, "</table>")
     }
 
-    for (index, file) in report.uncovered_files.iter().enumerate() {
-        writeln!(out, "<h2 id=\"file-{index}\">{}</h2>", escape(&file.path))?;
-        match sources.snippets(file) {
+    fn write_file(
+        &self,
+        index: usize,
+        path: &str,
+        uncovered_lines: &[u32],
+        covered_lines: &[u32],
+        out: &mut dyn Write,
+    ) -> std::io::Result<()> {
+        writeln!(out, "<h2 id=\"file-{index}\">{}</h2>", escape(path))?;
+        let snippets = self
+            .sources
+            .snippets_with_covered(path, uncovered_lines, covered_lines);
+        match snippets {
             Some(snippets) => {
                 for snippet in &snippets {
-                    write_snippet(snippet, &mut out)?;
+                    write_snippet(snippet, out)?;
                 }
             }
             None => writeln!(out, "<p class=\"muted\">Source file not found.</p>")?,
         }
+        Ok(())
     }
-    writeln!(out, "</body>\n</html>")?;
-    out.flush()
-}
-
-fn write_file_table(report: &CoverageReport, out: &mut dyn Write) -> std::io::Result<()> {
-    writeln!(
-        out,
-        "<table>\n<tr><th>File</th><th>Coverage</th><th>Uncovered lines</th></tr>"
-    )?;
-    for (index, file) in report.uncovered_files.iter().enumerate() {
-        writeln!(
-            out,
-            "<tr><td><a href=\"#file-{index}\">{}</a></td><td>{}</td><td>{}</td></tr>",
-            escape(&file.path),
-            format_percent(file.coverage_percent()),
-            format_line_ranges(&file.uncovered_lines)
-        )?;
-    }
-    for file in &report.covered_files {
-        let path = escape(&file.path);
-        writeln!(out, "<tr><td>{path}</td><td>100.00%</td><td></td></tr>")?;
-    }
-    writeln!(out, "</table>")
 }
 
 fn write_snippet(snippet: &Snippet, out: &mut dyn Write) -> std::io::Result<()> {
@@ -102,6 +140,8 @@ fn write_snippet(snippet: &Snippet, out: &mut dyn Write) -> std::io::Result<()> 
     for line in &snippet.lines {
         let class = if line.is_uncovered {
             "line uncovered"
+        } else if line.is_covered {
+            "line covered"
         } else {
             "line"
         };
@@ -132,10 +172,14 @@ mod tests {
         CoverageReport, CoveredFile, ReportGenerator, SkippedFile, SourceDirs, UncoveredFile,
     };
 
-    fn render_body(report: &CoverageReport) -> String {
+    fn render_body(report: &CoverageReport, show_covered: bool) -> String {
         let sources = SourceDirs::find();
+        let generator = HtmlReportGenerator {
+            sources: &sources,
+            show_covered,
+        };
         let mut out = Vec::new();
-        HtmlReportGenerator { sources: &sources }
+        generator
             .write_report(report, &mut out)
             .expect("write report");
         let page = String::from_utf8(out).expect("utf8");
@@ -164,7 +208,7 @@ mod tests {
             }],
         };
         assert_eq!(
-            render_body(&report),
+            render_body(&report, false),
             r##"<p><strong>60.00%</strong> of changed lines are covered (3/5).</p>
 <table>
 <tr><th>File</th><th>Coverage</th><th>Uncovered lines</th></tr>
@@ -184,6 +228,23 @@ mod tests {
     }
 
     #[test]
+    fn links_covered_files_when_their_code_is_shown() {
+        let report = CoverageReport {
+            total_changed: 1,
+            total_covered: 1,
+            uncovered_files: Vec::new(),
+            covered_files: vec![CoveredFile {
+                path: "no/a&b.rs".to_string(),
+                covered_line_numbers: vec![1],
+            }],
+            skipped_files: Vec::new(),
+        };
+        let body = render_body(&report, true);
+        assert!(body.contains(r##"<td><a href="#file-0">no/a&amp;b.rs</a></td>"##));
+        assert!(body.contains(r#"<h2 id="file-0">no/a&amp;b.rs</h2>"#));
+    }
+
+    #[test]
     fn says_when_nothing_was_measured() {
         let report = CoverageReport {
             total_changed: 0,
@@ -193,7 +254,7 @@ mod tests {
             skipped_files: Vec::new(),
         };
         assert_eq!(
-            render_body(&report),
+            render_body(&report, false),
             "<p>No changed line has coverage information.</p>\n</body>\n</html>\n"
         );
     }
@@ -204,6 +265,7 @@ mod tests {
             number,
             text: text.to_string(),
             is_uncovered,
+            is_covered: false,
         };
         let snippet = Snippet {
             lines: vec![line(1, "", false), line(2, "</code><b>&amp;", true)],
