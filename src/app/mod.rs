@@ -62,7 +62,14 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
             if let Some(threshold) = fail_under {
                 let percent = report.coverage_percent();
                 if percent + 1e-9 < threshold {
-                    return Err(AppError::fail_under(percent, threshold));
+                    let error = AppError::fail_under(percent, threshold);
+                    if report.total_changed >= options.minimum_change {
+                        return Err(error);
+                    }
+                    eprintln!(
+                        "{}, but this passes: measured changed lines are {}, fewer than --minimum-change {}.",
+                        error.message, report.total_changed, options.minimum_change
+                    );
                 }
             }
         }
