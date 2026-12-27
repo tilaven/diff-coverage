@@ -4,7 +4,10 @@ use std::path::Path;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
-use super::{detect_format, parse_u32_lossy, CoverageParser, CoverageSink, Format};
+use super::{
+    detect_format, parse_plain_number, parse_u32_lossy, visit_plain_attributes, CoverageParser,
+    CoverageSink, Format,
+};
 use crate::util::path::{current_dir, normalize_path};
 
 pub struct CloverParser;
@@ -119,7 +122,36 @@ fn read_attribute_any(
     Ok(None)
 }
 
+/// Fast path of `read_line_attributes`, `None` if the line needs the full one.
+fn read_plain_line(attributes: &[u8]) -> Option<Option<(u32, u32)>> {
+    let mut number = None;
+    let mut hits = None;
+    let mut branch_hits = None;
+    let mut is_method = false;
+    visit_plain_attributes(attributes, |name, value| {
+        match name {
+            b"num" | b"number" => number = Some(parse_plain_number(value)?),
+            b"count" | b"hits" => hits = Some(parse_plain_number(value)?),
+            b"truecount" | b"falsecount" => {
+                branch_hits = branch_hits.max(Some(parse_plain_number(value)?));
+            }
+            b"type" => match value {
+                b"method" => is_method = true,
+                b"stmt" | b"cond" => {}
+                _ => return None,
+            },
+            _ => {}
+        }
+        Some(())
+    })?;
+    Some(number.zip(hits.or(branch_hits)).filter(|_| !is_method))
+}
+
 fn read_line_attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<Option<(u32, u32)>> {
+    if let Some(line) = read_plain_line(event.attributes_raw()) {
+        return Ok(line);
+    }
+
     let mut number: Option<u32> = None;
     let mut hits: Option<u32> = None;
     // OpenClover conditionals have no `count`, only how often each branch ran.
@@ -331,6 +363,73 @@ mod tests {
             "/tests/fixtures/coverage_cobertura.xml"
         )));
         assert!(!CloverParser.can_parse(file).expect("detect cobertura"));
+    }
+
+    /// The measured line of a report with one `<line>`, and whether it is covered.
+    fn read_line(attributes: &[u8]) -> Result<Option<(u32, bool)>, String> {
+        let xml = [
+            b"<coverage><file name=\"a\"><line".as_slice(),
+            attributes,
+            b"/></file></coverage>",
+        ]
+        .concat();
+        let mut store = CoverageStore::default();
+        CloverParser
+            .parse(Cursor::new(xml), &mut store)
+            .map_err(|err| err.to_string())?;
+        let coverage = store.file_coverage("a").expect("lookup").expect("file");
+        let line = coverage.measured_lines().first().copied();
+        Ok(line.map(|line| (line, coverage.is_covered(line))))
+    }
+
+    #[test]
+    fn reads_line_attributes_however_they_are_written() {
+        for (attributes, expected) in [
+            (r#" num="12" type="stmt" count="3""#, Some((12, true))),
+            (r#" num='12' type='stmt' count='0'"#, Some((12, false))),
+            (
+                r#" num="1" number="2" count="1" hits="0""#,
+                Some((2, false)),
+            ),
+            (r#" number="1" num="x" count="1""#, None),
+            (r#" num="&#49;2" count="1e3""#, Some((12, true))),
+            (r#" num="+5" count="+0""#, Some((5, false))),
+            (r#" num="5.9" count="-1""#, Some((5, false))),
+            (r#" num="4294967296" count="1""#, Some((u32::MAX, true))),
+            (r#" num=" 5" count="1""#, None),
+            (r#" num="5" count="x" truecount="1""#, Some((5, true))),
+            (r#" num="5" truecount="x" falsecount="0""#, Some((5, false))),
+            (r#" num="5" truecount="1" falsecount="x""#, Some((5, true))),
+            (r#" num="5" type="method" count="1""#, None),
+            (r#" num="5" type="&#109;ethod" count="1""#, None),
+            (r#" num="5" type="Method" count="1""#, Some((5, true))),
+            (r#" num="5" type="" count="1""#, Some((5, true))),
+        ] {
+            assert_eq!(
+                read_line(attributes.as_bytes()),
+                Ok(expected),
+                "{attributes}"
+            );
+        }
+    }
+
+    #[test]
+    fn reports_the_first_error_in_line_attributes() {
+        for (attributes, expected) in [
+            (
+                &br#" type="method" type="method" num"#[..],
+                "duplicated attribute",
+            ),
+            (br#" num="1" count="1" type="&x;" a"#, "unrecognized entity"),
+            (
+                br#" type="method" num="1" count"#,
+                "must be directly followed by `=`",
+            ),
+            (b" num=\"1\" count=\"1\" type=\"\xff\"", "utf-8"),
+        ] {
+            let err = read_line(attributes).expect_err(expected);
+            assert!(err.contains(expected), "{err}");
+        }
     }
 
     #[test]
