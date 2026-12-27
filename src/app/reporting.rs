@@ -11,13 +11,18 @@ pub(crate) fn write_reports(
     report: &report::CoverageReport,
     output_plan: &OutputPlan,
     annotation_level: cli::AnnotationLevel,
+    show_uncovered: bool,
 ) -> Result<(), AppError> {
+    let sources = report::SourceDirs::find();
     for format in output_plan.order() {
         match format {
             cli::OutputFormat::Cli => {
                 let mut stdout = std::io::stdout();
                 let use_color = stdout.is_terminal();
-                let generator = report::CliReportGenerator { use_color };
+                let generator = report::CliReportGenerator {
+                    use_color,
+                    sources: show_uncovered.then_some(&sources),
+                };
                 if let Err(err) = generator.write_report(report, &mut stdout) {
                     return Err(AppError::usage(format!(
                         "Failed to write CLI report: {err}"

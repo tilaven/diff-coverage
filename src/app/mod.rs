@@ -49,7 +49,12 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
                 &skip_coverage_paths,
             )
             .map_err(|err| AppError::usage(err.to_string()))?;
-            write_reports(&report, &output_plan, options.annotation_level)?;
+            write_reports(
+                &report,
+                &output_plan,
+                options.annotation_level,
+                options.show_uncovered,
+            )?;
 
             if let Some(threshold) = fail_under {
                 let percent = report.coverage_percent();
