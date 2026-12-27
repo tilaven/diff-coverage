@@ -29,7 +29,7 @@ Fixed
 - Docker examples in the README
 
 Performance
-- About 7 times faster for a 41 MB diff with 44 MB of coverage: 49 ms instead of 341 ms, and 8 MB of memory instead of 17 MB
+- About 7 times faster for a 41 MB diff with 44 MB of coverage: 46 ms instead of 332 ms, and 8 MB of memory instead of 17 MB
 - About 6 times faster with GitLab output, and 8 MB of memory instead of 69 MB
 - Large diffs and reports are read at the same time, with up to five threads
 - Faster Alpine and scratch images
