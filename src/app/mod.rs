@@ -10,7 +10,7 @@ use crate::diff::types::ChangedFile;
 use crate::util::io::BUFFER_SIZE;
 use crate::{cli, coverage};
 use error::AppError;
-use files::{collect_coverage_files, load_changed_files, load_coverage_files};
+use files::{collect_coverage_files, load_changed_files, load_diff_and_reports};
 use output::build_output_plan;
 use reporting::write_reports;
 use validation::{validate_fail_under, validate_output_requirements};
@@ -32,14 +32,8 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
 
     match (diff_file, coverage_files.is_empty()) {
         (Some(diff_file), false) => {
-            let changed = load_changed_files(&diff_file).map_err(|err| {
-                AppError::usage(format!(
-                    "Failed to parse diff file {}: {err}",
-                    diff_file.display()
-                ))
-            })?;
-
-            let coverage = load_coverage_files(&coverage_files).map_err(AppError::usage)?;
+            let (changed, coverage) =
+                load_diff_and_reports(&diff_file, &coverage_files).map_err(AppError::usage)?;
 
             let treat_missing_as_uncovered =
                 matches!(missing_coverage, cli::MissingCoverageMode::Uncovered);
@@ -60,12 +54,7 @@ pub fn run(options: cli::CliOptions) -> Result<(), AppError> {
             }
         }
         (Some(diff_file), true) => {
-            let changed = load_changed_files(&diff_file).map_err(|err| {
-                AppError::usage(format!(
-                    "Failed to parse diff file {}: {err}",
-                    diff_file.display()
-                ))
-            })?;
+            let changed = load_changed_files(&diff_file).map_err(AppError::usage)?;
 
             // Fails the way `println!` does, which would write every line on its own.
             print_changed_files(&changed)
