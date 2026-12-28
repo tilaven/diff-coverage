@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Result};
 use memchr::memchr;
 
 use super::clover::normalize_coverage_path;
-use super::{parse_plain_number, parse_u32_lossy, CoverageParser, CoverageSink};
+use super::{parse_u32_lossy, read_number, CoverageParser, CoverageSink};
 use crate::util::io::BUFFER_SIZE;
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
@@ -169,14 +169,9 @@ fn read_plain_lines<R: Read>(
 
 /// One line of `read_plain_lines` and the bytes after it.
 fn read_plain_line(bytes: &[u8]) -> Option<(u32, u32, &[u8])> {
-    let content = bytes.strip_prefix(b"DA:")?;
-    let end = content.iter().position(|&byte| byte == b'\n')?;
-    let (line, hits) = split_at_comma(&content[..end])?;
-    Some((
-        parse_plain_number(line)?,
-        parse_plain_number(hits)?,
-        &content[end + 1..],
-    ))
+    let (line, rest) = read_number(bytes.strip_prefix(b"DA:")?, b',')?;
+    let (hits, rest) = read_number(rest, b'\n')?;
+    Some((line, hits, rest))
 }
 
 /// Reads any line. The error says what is wrong with it.

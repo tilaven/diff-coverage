@@ -235,6 +235,21 @@ pub(crate) fn parse_plain_number(value: &[u8]) -> Option<u32> {
     Some(number)
 }
 
+/// The number of up to 9 digits at the start of `bytes`, and the bytes after the `end` that has
+/// to follow it. Like `parse_plain_number`, without a search for `end` first.
+#[inline]
+pub(crate) fn read_number(bytes: &[u8], end: u8) -> Option<(u32, &[u8])> {
+    let mut number = 0;
+    for (index, &byte) in bytes.iter().take(10).enumerate() {
+        match byte {
+            b'0'..=b'9' if index < 9 => number = number * 10 + u32::from(byte - b'0'),
+            _ if byte == end && index > 0 => return Some((number, &bytes[index + 1..])),
+            _ => break,
+        }
+    }
+    None
+}
+
 /// With `list_covered_lines` the report also has the numbers of the covered lines. Few outputs
 /// show them, and for a large diff they take a lot of memory.
 pub fn analyze_changed_coverage(
