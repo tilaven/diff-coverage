@@ -1,3 +1,4 @@
+use std::fmt;
 use std::io::Write;
 
 use super::highlight::TokenKind;
@@ -103,10 +104,12 @@ impl HtmlReportGenerator<'_> {
             )?;
         }
         for (index, file) in (report.uncovered_files.len()..).zip(&report.covered_files) {
-            let mut path = escape(&file.path);
-            if self.show_covered {
-                path = format!("<a href=\"#file-{index}\">{path}</a>");
-            }
+            let path = escape(&file.path);
+            let path = if self.show_covered {
+                format!("<a href=\"#file-{index}\">{path}</a>")
+            } else {
+                path.to_string()
+            };
             writeln!(out, "<tr><td>{path}</td><td>100.00%</td><td></td></tr>")?;
         }
         writeln!(out, "</table>")
@@ -148,17 +151,17 @@ fn write_snippet(snippet: &Snippet, out: &mut dyn Write) -> std::io::Result<()> 
         };
         write!(
             out,
-            "<span class=\"{class}\"><span class=\"number\">{}</span>{}\n</span>",
-            line.number,
-            colored(line)
+            "<span class=\"{class}\"><span class=\"number\">{}</span>",
+            line.number
         )?;
+        write_colored(line, out)?;
+        out.write_all(b"\n</span>")?;
     }
     writeln!(out, "</code></pre>")
 }
 
-/// The escaped code of a line with its tokens in tags that the style sheet colors.
-fn colored(line: &SnippetLine) -> String {
-    let mut html = String::new();
+/// Writes the escaped code of a line with its tokens in tags that the style sheet colors.
+fn write_colored(line: &SnippetLine, out: &mut dyn Write) -> std::io::Result<()> {
     let mut position = 0;
     for token in &line.tokens {
         let class = match token.kind {
@@ -167,27 +170,46 @@ fn colored(line: &SnippetLine) -> String {
             TokenKind::Comment => "comment",
             TokenKind::Number => "constant",
         };
-        html += &escape(&line.text[position..token.range.start]);
+        let plain = escape(&line.text[position..token.range.start]);
         let text = escape(&line.text[token.range.clone()]);
-        html += &format!("<span class=\"{class}\">{text}</span>");
+        write!(out, "{plain}<span class=\"{class}\">{text}</span>")?;
         position = token.range.end;
     }
-    html += &escape(&line.text[position..]);
-    html
+    write!(out, "{}", escape(&line.text[position..]))
 }
 
 /// Text for between tags. Paths and code come from the diff and must not become HTML.
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+fn escape(text: &str) -> Escaped<'_> {
+    Escaped(text)
+}
+
+/// Escapes while it is written, so that the many short pieces of code need no `String`.
+struct Escaped<'a>(&'a str);
+
+impl fmt::Display for Escaped<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = self.0;
+        let mut written = 0;
+        for (index, byte) in text.bytes().enumerate() {
+            let entity = match byte {
+                b'&' => "&amp;",
+                b'<' => "&lt;",
+                b'>' => "&gt;",
+                b'"' => "&quot;",
+                b'\'' => "&#39;",
+                _ => continue,
+            };
+            f.write_str(&text[written..index])?;
+            f.write_str(entity)?;
+            written = index + 1;
+        }
+        f.write_str(&text[written..])
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{colored, write_snippet, HtmlReportGenerator, HEAD};
+    use super::{write_colored, write_snippet, HtmlReportGenerator, HEAD};
     use crate::report::highlight::{Token, TokenKind};
     use crate::report::snippets::{Snippet, SnippetLine};
     use crate::report::{
@@ -318,8 +340,10 @@ mod tests {
                 token(TokenKind::Comment, 18..21),
             ],
         };
+        let mut html = Vec::new();
+        write_colored(&line, &mut html).expect("write");
         assert_eq!(
-            colored(&line),
+            String::from_utf8(html).expect("UTF-8"),
             "<span class=\"keyword\">if</span> a &lt; \
              <span class=\"string\">&quot;&lt;b&gt;&quot;</span> &amp;&amp; \
              <span class=\"constant\">1</span> <span class=\"comment\">//&amp;</span>"
