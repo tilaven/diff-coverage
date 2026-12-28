@@ -1,6 +1,7 @@
 pub mod console;
 pub mod github;
 pub mod gitlab_code_quality;
+pub mod highlight;
 pub mod html;
 pub mod json;
 pub mod markdown;

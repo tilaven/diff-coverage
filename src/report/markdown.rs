@@ -193,6 +193,7 @@ Source file not found.
             text: text.to_string(),
             is_uncovered,
             is_covered: false,
+            tokens: Vec::new(),
         };
         let snippet = Snippet {
             lines: vec![line(9, "````", false), line(10, "# x", true)],
