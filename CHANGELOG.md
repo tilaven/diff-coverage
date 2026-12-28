@@ -1,3 +1,31 @@
+# 0.8.0 - 2026-12-28
+
+This release adds most of what diff_cover has and diff-coverage did not: git without a diff file, LCOV and JaCoCo, HTML and Markdown reports, GitHub annotations, and a settings file. Results for existing commands with `--diff-file` are the same as in 0.7.0.
+
+Before you update
+- Coverage files without `--diff-file` used to be an error. Now git makes the diff against `origin/main`
+- LCOV and JaCoCo reports in a coverage directory used to be an error. Now they are read
+- A file named `diff-coverage.toml` in the current directory is now read as settings. Use `--no-config` to ignore it, for example when you check code that you do not trust
+- The Docker images do not contain git, so they still need `--diff-file`
+
+Added
+- Without `--diff-file`, git compares the working tree with a branch: `--compare-branch`, `--diff-range-notation`, `--ignore-whitespace`, `--ignore-staged`, `--ignore-unstaged` and `--include-untracked`
+- LCOV reports
+- JaCoCo reports, with `--src-roots` for modules that have files with the same package and name
+- `--branch-coverage`: a line that ran but missed some of its branches counts as uncovered, in all four report formats
+- `--minimum-change`: ignore `--fail-under` for small changes
+- Settings in `diff-coverage.toml`, or in another file with `--config-file`
+- `--output html=PATH`: a page with the code of uncovered lines in syntax colors, and with `--html-show-covered` also of covered lines
+- `--output markdown=PATH`: the same for a pull request comment or the summary of a GitHub Actions job, without colors
+- `--output github`: annotations in a pull request from GitHub Actions, with `--annotation-level`
+- `--show-uncovered`: the code of uncovered lines in the cli output
+- `--json-all-files`: all files with their covered and uncovered lines in the JSON report
+- `-q`, `--quiet`: only the report and errors
+- `-v`, `--verbose`: also the settings file, the loaded reports and the changed files that are in none of them
+
+Fixed
+- The tag of the Alpine image in the README
+
 # 0.7.0 - 2026-12-27
 
 This release fixes many cases where lines were measured wrongly, and it is much faster. Options and output formats are the same, but **results can differ from 0.6.1**, see "Before you update".
