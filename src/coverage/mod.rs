@@ -174,6 +174,13 @@ pub(crate) fn read_plain_lines<R: Read>(
 
 /// Skips what XML calls white space. The standard library would also skip a form feed.
 fn skip_white_space(mut bytes: &[u8]) -> &[u8] {
+    // Several bytes at once, because the lines of most reports are indented far.
+    while let Some(rest) = bytes
+        .strip_prefix(b"\n        ")
+        .or_else(|| bytes.strip_prefix(b"    "))
+    {
+        bytes = rest;
+    }
     while let [b' ' | b'\t' | b'\r' | b'\n', rest @ ..] = bytes {
         bytes = rest;
     }
