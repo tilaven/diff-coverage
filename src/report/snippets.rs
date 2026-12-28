@@ -1,12 +1,13 @@
 //! Finds the source code of uncovered lines, so that reports can show it.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 
 use super::highlight::{Highlighter, Token};
 use super::UncoveredFile;
-use crate::util::io::BUFFER_SIZE;
+use crate::util::io::{Lines, BUFFER_SIZE};
 
 /// How many lines to show before and after a marked one.
 const CONTEXT_LINES: u32 = 4;
@@ -94,7 +95,7 @@ fn is_source_path(path: &Path) -> bool {
 }
 
 fn read_snippets(
-    mut source: impl BufRead,
+    source: impl BufRead,
     uncovered_lines: &[u32],
     covered_lines: &[u32],
     mut highlighter: Option<Highlighter>,
@@ -103,29 +104,28 @@ fn read_snippets(
     marked_lines.sort_unstable();
 
     let mut snippets = Vec::new();
-    let mut bytes = Vec::new();
+    let mut lines = Lines::new(source);
     let mut number = 0;
     for (first, last) in snippet_ranges(&marked_lines) {
         let mut snippet = Snippet::default();
         while number < last {
-            bytes.clear();
-            if source.read_until(b'\n', &mut bytes)? == 0 {
+            let Some(line) = lines.next()? else {
                 break;
-            }
+            };
             number += 1;
             let is_shown = number >= first;
             // A comment or a string can start in a line that is not shown.
             if !is_shown && highlighter.is_none() {
                 continue;
             }
-            let text = printable(&bytes);
+            let text = printable(line);
             let tokens = highlighter
                 .as_mut()
                 .map(|highlighter| highlighter.line(&text));
             if is_shown {
                 snippet.lines.push(SnippetLine {
                     number,
-                    text,
+                    text: text.into_owned(),
                     tokens: tokens.unwrap_or_default().to_vec(),
                     is_uncovered: uncovered_lines.binary_search(&number).is_ok(),
                     is_covered: covered_lines.binary_search(&number).is_ok(),
@@ -133,8 +133,8 @@ fn read_snippets(
             }
         }
         // The file can be shorter than it was when the diff was made.
-        let mut lines = snippet.lines.iter();
-        if lines.any(|line| line.is_uncovered || line.is_covered) {
+        let mut shown = snippet.lines.iter();
+        if shown.any(|line| line.is_uncovered || line.is_covered) {
             snippets.push(snippet);
         }
     }
@@ -157,13 +157,20 @@ fn snippet_ranges(marked_lines: &[u32]) -> Vec<(u32, u32)> {
 
 /// A line without its line end. Other control characters are replaced, because they could
 /// change what a terminal shows.
-fn printable(line: &[u8]) -> String {
+fn printable(line: &[u8]) -> Cow<'_, str> {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    String::from_utf8_lossy(line).replace(
-        |ch: char| ch.is_control() && ch != '\t',
-        &char::REPLACEMENT_CHARACTER.to_string(),
-    )
+    // Nearly all lines are plain ASCII. A loop that looks at every byte, without an early end,
+    // lets the compiler check many of them at once.
+    let is_plain = line.iter().fold(true, |is_plain, byte| {
+        is_plain & matches!(byte, b' '..=b'~' | b'\t')
+    });
+    if let (true, Ok(text)) = (is_plain, std::str::from_utf8(line)) {
+        return Cow::Borrowed(text);
+    }
+    let is_unwanted = |ch: char| ch.is_control() && ch != '\t';
+    let replacement = char::REPLACEMENT_CHARACTER.to_string();
+    Cow::Owned(String::from_utf8_lossy(line).replace(is_unwanted, &replacement))
 }
 
 #[cfg(test)]

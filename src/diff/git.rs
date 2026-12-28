@@ -3,9 +3,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, BufRead};
 
-use memchr::memchr;
-
 use super::types::ChangedFile;
+use crate::util::io::Lines;
 use crate::util::messages;
 
 #[derive(Debug)]
@@ -46,48 +45,6 @@ impl From<io::Error> for DiffParseError {
 }
 
 pub type DiffParseResult<T> = Result<T, DiffParseError>;
-
-/// Reads lines without copying them out of the buffer of the reader.
-struct Lines<R> {
-    reader: R,
-    /// Length of the last line, if it is still in the buffer of the reader.
-    used: usize,
-    /// The last line, if it did not fit in that buffer.
-    long: Vec<u8>,
-}
-
-impl<R: BufRead> Lines<R> {
-    fn new(reader: R) -> Self {
-        Lines {
-            reader,
-            used: 0,
-            long: Vec::new(),
-        }
-    }
-
-    /// The next line with its line end, or `None` at the end of the input.
-    fn next(&mut self) -> io::Result<Option<&[u8]>> {
-        self.reader.consume(self.used);
-        self.used = 0;
-
-        let newline = match self.reader.fill_buf() {
-            Ok([]) => return Ok(None),
-            Ok(buffer) => memchr(b'\n', buffer),
-            // `read_until` tries again.
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => None,
-            Err(err) => return Err(err),
-        };
-        if let Some(newline) = newline {
-            self.used = newline + 1;
-            // Not a new read: the buffer still has the line.
-            return Ok(Some(&self.reader.fill_buf()?[..=newline]));
-        }
-
-        self.long.clear();
-        let length = self.reader.read_until(b'\n', &mut self.long)?;
-        Ok((length > 0).then_some(&self.long[..]))
-    }
-}
 
 pub fn parse_unified_diff<R: BufRead>(reader: R) -> DiffParseResult<Vec<ChangedFile>> {
     let mut files: Vec<ChangedFile> = Vec::new();
