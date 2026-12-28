@@ -3,8 +3,8 @@ use std::path::{Component, Path, PathBuf};
 
 use super::store::source_key;
 use super::{
-    detect_format, parse_plain_number, parse_u32_lossy, read_plain_lines, visit_plain_attributes,
-    CoverageParser, CoverageSink, Format, Line,
+    detect_format, parse_plain_number, parse_u32_lossy, read_number, read_plain_lines,
+    visit_plain_attributes, CoverageParser, CoverageSink, Format, Line,
 };
 use crate::util::path::{current_dir, normalize_path};
 use quick_xml::events::Event;
@@ -187,23 +187,10 @@ fn read_plain_attributes(attributes: &[u8], branch_coverage: bool) -> Option<(Li
 /// Shortcut for the lines that large reports are full of: ` number="1" hits="2"` and nothing
 /// else. Other lines may be fine too, `read_plain_attributes` looks at them in full.
 fn read_number_and_hits(attributes: &[u8]) -> Option<((u32, u32), &[u8])> {
-    let (number, rest) = read_quoted_number(attributes.strip_prefix(b" number=\"")?)?;
-    let (hits, rest) = read_quoted_number(rest.strip_prefix(b" hits=\"")?)?;
+    let (number, rest) = read_number(attributes.strip_prefix(b" number=\"")?, b'"')?;
+    let (hits, rest) = read_number(rest.strip_prefix(b" hits=\"")?, b'"')?;
     let has_more_attributes = rest.starts_with(b" ");
     (!has_more_attributes).then_some(((number, hits), rest))
-}
-
-/// The number of up to 9 digits before the next quote, and the bytes after the quote.
-fn read_quoted_number(bytes: &[u8]) -> Option<(u32, &[u8])> {
-    let mut number = 0;
-    for (index, &byte) in bytes.iter().take(10).enumerate() {
-        match byte {
-            b'0'..=b'9' if index < 9 => number = number * 10 + u32::from(byte - b'0'),
-            b'"' if index > 0 => return Some((number, &bytes[index + 1..])),
-            _ => break,
-        }
-    }
-    None
 }
 
 /// Whether not all conditions of a line ran, from a text such as `50% (1/2)`.

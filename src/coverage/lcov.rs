@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Result};
 
 use memchr::memchr;
 
 use super::clover::normalize_coverage_path;
-use super::{parse_plain_number, parse_u32_lossy, CoverageParser, CoverageSink};
+use super::{parse_u32_lossy, read_number, CoverageParser, CoverageSink};
 use crate::util::io::BUFFER_SIZE;
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
@@ -75,23 +75,27 @@ fn invalid(problem: &str) -> Error {
 struct Record {
     /// The number that the sink gave the file.
     file: usize,
-    /// The lines that have a `DA:` of their own.
-    lines: Vec<u32>,
+    /// The line and the hits of every `DA:`.
+    lines: Vec<(u32, u32)>,
     /// Whether a line that ran counts as uncovered when some of its branches did not.
     branch_coverage: bool,
-    /// The hits of `lines`, only with `branch_coverage`: the branches of a line may be
-    /// listed after it, so the sink gets the lines at the end of the record.
-    hits: Vec<u32>,
-    branches: BTreeMap<u32, Branches>,
+    /// The branches of each line. Until the end of the record a line can be there again.
+    branches: Vec<(u32, Branches)>,
     /// The line and the hits of each function, by its name.
     functions: HashMap<Vec<u8>, (u32, u32)>,
 }
 
 /// The branches that start on one line.
-#[derive(Default)]
 struct Branches {
     any_taken: bool,
     any_missed: bool,
+}
+
+impl Branches {
+    fn add(&mut self, other: &Self) {
+        self.any_taken |= other.any_taken;
+        self.any_missed |= other.any_missed;
+    }
 }
 
 impl Record {
@@ -100,18 +104,29 @@ impl Record {
             file,
             lines: Vec::new(),
             branch_coverage,
-            hits: Vec::new(),
-            branches: BTreeMap::new(),
+            branches: Vec::new(),
             functions: HashMap::new(),
         }
     }
 
+    /// With `branch_coverage` the sink gets the lines at the end of the record, because the
+    /// branches of a line may be listed after it.
     fn add_line(&mut self, line: u32, hits: u32, sink: &mut dyn CoverageSink) {
-        self.lines.push(line);
-        if self.branch_coverage {
-            self.hits.push(hits);
-        } else {
+        self.lines.push((line, hits));
+        if !self.branch_coverage {
             sink.on_line(self.file, line, hits);
+        }
+    }
+
+    fn add_branch(&mut self, line: u32, taken: bool) {
+        let branch = Branches {
+            any_taken: taken,
+            any_missed: !taken,
+        };
+        // All branches of a line usually follow each other.
+        match self.branches.last_mut() {
+            Some((last_line, branches)) if *last_line == line => branches.add(&branch),
+            _ => self.branches.push((line, branch)),
         }
     }
 
@@ -119,26 +134,42 @@ impl Record {
     /// a line then says whether it ran. Functions are used only for a file without any `DA:`,
     /// because coverage.py lets a function start at its docstring, which is not code.
     fn finish(mut self, sink: &mut dyn CoverageSink) {
-        for (line, hits) in self.lines.iter().zip(&self.hits) {
-            let misses_branch = self
-                .branches
-                .get(line)
-                .is_some_and(|branches| branches.any_missed);
-            sink.on_line(self.file, *line, if misses_branch { 0 } else { *hits });
-        }
-
         self.lines.sort_unstable();
-        let has_line = |line: &u32| self.lines.binary_search(line).is_ok();
+        self.branches.sort_unstable_by_key(|(line, _)| *line);
+        self.branches
+            .dedup_by(|(line, branches), (kept_line, kept)| {
+                let is_same = line == kept_line;
+                if is_same {
+                    kept.add(branches);
+                }
+                is_same
+            });
+
+        if self.branch_coverage {
+            // Both lists are sorted, so one pass over them is enough.
+            let missed = self.branches.iter().filter(|(_, it)| it.any_missed);
+            let mut missed = missed.map(|(line, _)| *line).peekable();
+            for &(line, hits) in &self.lines {
+                while missed.next_if(|&missed| missed < line).is_some() {}
+                let misses_branch = missed.peek() == Some(&line);
+                sink.on_line(self.file, line, if misses_branch { 0 } else { hits });
+            }
+        }
 
         for (line, branches) in &self.branches {
             // Without a `DA:` a line counts as covered only if all its branches ran.
-            let may_miss = has_line(line) && !self.branch_coverage;
+            let may_miss = !self.branch_coverage
+                && self
+                    .lines
+                    .binary_search_by_key(line, |(line, _)| *line)
+                    .is_ok();
             let is_covered = branches.any_taken && (may_miss || !branches.any_missed);
             sink.on_line(self.file, *line, u32::from(is_covered));
         }
         if self.lines.is_empty() {
             for (line, hits) in self.functions.values() {
-                if !self.branches.contains_key(line) {
+                let has_branches = self.branches.binary_search_by_key(line, |(line, _)| *line);
+                if has_branches.is_err() {
                     sink.on_line(self.file, *line, *hits);
                 }
             }
@@ -146,9 +177,10 @@ impl Record {
     }
 }
 
-/// Reads the `DA:<line>,<hits>` lines that come next, as long as they are complete in the
-/// buffer, and returns how many there were. This is only a shortcut for the most common
-/// lines: it stops before anything else, and `read_line` continues from there.
+/// Reads the `DA:<line>,<hits>` and `BRDA:<line>,<block>,<branch>,<taken>` lines that come
+/// next, as long as they are complete in the buffer, and returns how many there were. This is
+/// only a shortcut for the most common lines: it stops before anything else, and `read_line`
+/// continues from there.
 fn read_plain_lines<R: Read>(
     reader: &mut BufReader<R>,
     record: &mut Record,
@@ -157,9 +189,16 @@ fn read_plain_lines<R: Read>(
     let buffer = reader.fill_buf()?;
     let mut rest = buffer;
     let mut count = 0;
-    while let Some((line, hits, after)) = read_plain_line(rest) {
-        record.add_line(line, hits, sink);
-        rest = after;
+    loop {
+        if let Some((line, hits, after)) = read_plain_line(rest) {
+            record.add_line(line, hits, sink);
+            rest = after;
+        } else if let Some((line, taken, after)) = read_plain_branch(rest) {
+            record.add_branch(line, taken);
+            rest = after;
+        } else {
+            break;
+        }
         count += 1;
     }
     let used = buffer.len() - rest.len();
@@ -169,14 +208,21 @@ fn read_plain_lines<R: Read>(
 
 /// One line of `read_plain_lines` and the bytes after it.
 fn read_plain_line(bytes: &[u8]) -> Option<(u32, u32, &[u8])> {
-    let content = bytes.strip_prefix(b"DA:")?;
-    let end = content.iter().position(|&byte| byte == b'\n')?;
-    let (line, hits) = split_at_comma(&content[..end])?;
-    Some((
-        parse_plain_number(line)?,
-        parse_plain_number(hits)?,
-        &content[end + 1..],
-    ))
+    let (line, rest) = read_number(bytes.strip_prefix(b"DA:")?, b',')?;
+    let (hits, rest) = read_number(rest, b'\n')?;
+    Some((line, hits, rest))
+}
+
+/// A branch of `read_plain_lines`, its line and whether it was taken, and the bytes after it.
+fn read_plain_branch(bytes: &[u8]) -> Option<(u32, bool, &[u8])> {
+    let (line, rest) = read_number(bytes.strip_prefix(b"BRDA:")?, b',')?;
+    let (_block, rest) = read_number(rest, b',')?;
+    let (_branch, rest) = read_number(rest, b',')?;
+    if let Some(rest) = rest.strip_prefix(b"-\n") {
+        return Some((line, false, rest));
+    }
+    let (hits, rest) = read_number(rest, b'\n')?;
+    Some((line, hits > 0, rest))
 }
 
 /// Reads any line. The error says what is wrong with it.
@@ -222,9 +268,7 @@ fn read_line(
                 }
                 b"BRDA" => {
                     let (line, taken) = parse_branch(content).ok_or("malformed BRDA")?;
-                    let branches = record.branches.entry(line).or_default();
-                    branches.any_taken |= taken;
-                    branches.any_missed |= !taken;
+                    record.add_branch(line, taken);
                 }
                 b"FN" => {
                     let (line, function) = parse_function(content).ok_or("malformed FN")?;
