@@ -5,8 +5,8 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 
 use super::{
-    detect_format, parse_plain_number, parse_u32_lossy, read_plain_lines, visit_plain_attributes,
-    CoverageParser, CoverageSink, Format, Line,
+    detect_format, parse_plain_number, parse_u32_lossy, read_number, read_plain_lines,
+    visit_plain_attributes, CoverageParser, CoverageSink, Format, Line,
 };
 use crate::util::path::{current_dir, normalize_path};
 
@@ -148,6 +148,10 @@ fn read_attribute_any(
 /// Fast path of `read_line_attributes`, `None` if the line needs the full one. Also returns
 /// the bytes after the attributes.
 fn read_plain_attributes(attributes: &[u8], branch_coverage: bool) -> Option<(Line, &[u8])> {
+    if let Some((line, rest)) = read_statement(attributes) {
+        return Some((Some(line), rest));
+    }
+
     let mut number = None;
     let mut hits = None;
     let mut true_hits = None;
@@ -171,6 +175,15 @@ fn read_plain_attributes(attributes: &[u8], branch_coverage: bool) -> Option<(Li
     let hits = line_hits(hits, true_hits, false_hits, branch_coverage);
     let line = number.zip(hits).filter(|_| !is_method);
     Some((line, rest))
+}
+
+/// Shortcut for the lines that most reports are full of: ` num="1" type="stmt" count="2"`
+/// and nothing else. `read_plain_attributes` looks at all others.
+fn read_statement(attributes: &[u8]) -> Option<((u32, u32), &[u8])> {
+    let (number, rest) = read_number(attributes.strip_prefix(b" num=\"")?, b'"')?;
+    let (hits, rest) = read_number(rest.strip_prefix(b" type=\"stmt\" count=\"")?, b'"')?;
+    let has_more_attributes = rest.starts_with(b" ");
+    (!has_more_attributes).then_some(((number, hits), rest))
 }
 
 /// The hits of a line from its `count`, `truecount` and `falsecount`.
