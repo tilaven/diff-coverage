@@ -9,6 +9,8 @@ pub mod snippets;
 pub mod summary;
 
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 use serde::Serialize;
 
@@ -85,6 +87,61 @@ fn write_json<T: Serialize>(value: &T, out: &mut dyn Write) -> Result<(), String
         .map_err(|err| err.to_string())
 }
 
+/// With fewer files starting threads takes longer than it saves.
+const MIN_FILES_FOR_THREADS: usize = 16;
+const MAX_THREADS: usize = 4;
+/// How many parts there may be in memory for each thread.
+const PARTS_PER_THREAD: usize = 4;
+
+/// Calls `write_part` for each file and writes the parts in the order of the files. Reading
+/// and coloring source code is most of the work of a report that shows it, so several threads
+/// share it if there are enough files.
+fn write_parts<T: Sync>(
+    files: &[T],
+    write_part: impl Fn(&T, &mut dyn Write) -> std::io::Result<()> + Sync,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    let threads = if files.len() < MIN_FILES_FOR_THREADS {
+        1
+    } else {
+        std::thread::available_parallelism().map_or(1, |cpus| cpus.get().min(MAX_THREADS))
+    };
+    if threads == 1 {
+        return files
+            .iter()
+            .try_for_each(|file| write_part(file, &mut *out));
+    }
+    let make_part = |file: &T| {
+        let mut part = Vec::new();
+        let mut out = PieceWriter::new(&mut part);
+        write_part(file, &mut out).and_then(|()| out.flush())?;
+        Ok(part)
+    };
+    for batch in files.chunks(threads * PARTS_PER_THREAD) {
+        let next = AtomicUsize::new(0);
+        let parts: Vec<OnceLock<std::io::Result<Vec<u8>>>> =
+            batch.iter().map(|_| OnceLock::new()).collect();
+        let make_parts = || loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(file) = batch.get(index) else {
+                break;
+            };
+            parts[index].set(make_part(file)).expect("made once");
+        };
+        std::thread::scope(|scope| {
+            for _ in 1..threads {
+                // If a thread cannot be started, the others make its share.
+                let _ = std::thread::Builder::new().spawn_scoped(scope, make_parts);
+            }
+            make_parts();
+        });
+        for part in parts {
+            out.write_all(&part.into_inner().expect("all are made")?)?;
+        }
+    }
+    Ok(())
+}
+
 /// Formats a coverage percentage truncated to two decimals, so that it never
 /// reads higher than it is.
 pub fn format_percent(percent: f64) -> String {
@@ -138,7 +195,18 @@ pub trait ReportGenerator {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_line_ranges, format_percent, format_threshold};
+    use super::{format_line_ranges, format_percent, format_threshold, write_parts};
+
+    #[test]
+    fn writes_the_parts_of_any_number_of_files_in_order() {
+        for count in [0, 1, 15, 16, 17, 100] {
+            let files: Vec<usize> = (0..count).collect();
+            let mut out = Vec::new();
+            write_parts(&files, |file, out| writeln!(out, "{file}"), &mut out).expect("write");
+            let expected: String = files.iter().map(|file| format!("{file}\n")).collect();
+            assert_eq!(String::from_utf8(out).expect("UTF-8"), expected);
+        }
+    }
 
     #[test]
     fn formats_line_ranges() {

@@ -3,7 +3,9 @@ use std::io::{BufWriter, Write};
 use owo_colors::OwoColorize;
 
 use super::snippets::{Snippet, SourceDirs};
-use super::{format_line_ranges, format_percent, CoverageReport, ReportGenerator};
+use super::{
+    format_line_ranges, format_percent, write_parts, CoverageReport, ReportGenerator, UncoveredFile,
+};
 
 pub fn render_to<W: Write + ?Sized>(
     report: &CoverageReport,
@@ -76,7 +78,7 @@ fn render_snippets_to<W: Write + ?Sized>(
     use_color: bool,
 ) -> std::io::Result<()> {
     let mut out = BufWriter::new(out);
-    for file in &report.uncovered_files {
+    let write_file = |file: &UncoveredFile, out: &mut dyn Write| {
         writeln!(out)?;
         writeln!(out, "--- {} ---", file.path)?;
         match sources.snippets(file) {
@@ -85,12 +87,14 @@ fn render_snippets_to<W: Write + ?Sized>(
                     if index > 0 {
                         writeln!(out, "...")?;
                     }
-                    write_snippet(snippet, &mut out, use_color)?;
+                    write_snippet(snippet, out, use_color)?;
                 }
             }
             None => writeln!(out, "(source file not found)")?,
         }
-    }
+        Ok(())
+    };
+    write_parts(&report.uncovered_files, write_file, &mut out)?;
     out.flush()
 }
 
