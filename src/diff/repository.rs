@@ -41,8 +41,11 @@ const BINARY_CHECK_BYTES: u64 = 8000;
 /// - the index to the working tree has only the unstaged lines,
 /// - so the lines in the first but not in the second are the staged ones.
 pub fn changed_files(options: &GitOptions) -> Result<Vec<ChangedFile>, String> {
-    let root = working_tree_root()?;
-    let base = base_commit(&options.compare_branch, options.diff_range_notation)?;
+    let (branch, range) = (&options.compare_branch, options.diff_range_notation);
+    let (root, base) = match root_and_base(branch, range) {
+        Some(found) => found,
+        None => (working_tree_root()?, base_commit(branch, range)?),
+    };
     let diff = |from: Option<&str>| diff_to_working_tree(from, options.ignore_whitespace);
 
     let mut files = diff(Some(&base))?;
@@ -60,6 +63,42 @@ pub fn changed_files(options: &GitOptions) -> Result<Vec<ChangedFile>, String> {
         files.extend(untracked_files(&root)?);
     }
     Ok(files)
+}
+
+/// Finds what `working_tree_root` and `base_commit` do, but runs git only once. Starting git
+/// up to three times takes longer than a small diff. Returns `None` if anything is unusual:
+/// those functions then find out what is wrong.
+fn root_and_base(branch: &str, range: DiffRange) -> Option<(PathBuf, String)> {
+    if branch.starts_with('-') {
+        return None;
+    }
+    let revision = match range {
+        DiffRange::TwoDots => format!("{branch}^{{commit}}"),
+        DiffRange::ThreeDots => format!("{branch}^{{commit}}...HEAD"),
+    };
+    let output = run_git(["rev-parse", "--show-toplevel", &revision], Stdio::piped()).ok()?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return None;
+    }
+
+    let mut lines = output
+        .stdout
+        .strip_suffix(b"\n")?
+        .rsplit(|&byte| byte == b'\n');
+    let base = match range {
+        DiffRange::TwoDots => commit_hash(lines.next()?)?,
+        DiffRange::ThreeDots => {
+            // The two commits come before their common one, which is marked with `^`.
+            let base = commit_hash(lines.next()?.strip_prefix(b"^")?)?;
+            commit_hash(lines.next()?)?;
+            commit_hash(lines.next()?)?;
+            base
+        }
+    };
+    let root = lines.next()?;
+    // Such as several common commits, or a root with a line end in its name.
+    let is_all = lines.next().is_none();
+    (is_all && !root.is_empty()).then(|| (path_from_git(root), base))
 }
 
 fn working_tree_root() -> Result<PathBuf, String> {
@@ -85,7 +124,7 @@ fn base_commit(branch: &str, range: DiffRange) -> Result<String, String> {
     let name = format!("{branch}^{{commit}}");
     // Quiet, because git's own message would not say what to do.
     let output = run_git(["rev-parse", "--verify", "--quiet", &name], Stdio::null())?;
-    let commit = commit_hash(&output).ok_or_else(|| {
+    let commit = printed_commit(&output).ok_or_else(|| {
         format!(
             "git does not know the branch '{branch}', fetch it or name another one with --compare-branch (in GitHub Actions, actions/checkout needs `fetch-depth: 0`)"
         )
@@ -95,7 +134,7 @@ fn base_commit(branch: &str, range: DiffRange) -> Result<String, String> {
         DiffRange::TwoDots => Ok(commit),
         DiffRange::ThreeDots => {
             let output = run_git(["merge-base", &commit, "HEAD"], Stdio::inherit())?;
-            commit_hash(&output).ok_or_else(|| {
+            printed_commit(&output).ok_or_else(|| {
                 format!(
                     "'{branch}' and HEAD have no common commit, which also happens in a shallow clone: fetch the full history (in GitHub Actions, actions/checkout needs `fetch-depth: 0`) or use --diff-range-notation=.."
                 )
@@ -104,12 +143,17 @@ fn base_commit(branch: &str, range: DiffRange) -> Result<String, String> {
     }
 }
 
-/// The hash printed by a successful git command. Anything else, such as the `^hash` that
-/// git makes of `^main`, is not a single commit.
-fn commit_hash(output: &Output) -> Option<String> {
-    let text = std::str::from_utf8(&output.stdout).ok()?.trim_end();
-    let is_hash = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_hexdigit());
-    (output.status.success() && is_hash).then(|| text.to_string())
+/// The hash printed by a successful git command.
+fn printed_commit(output: &Output) -> Option<String> {
+    let hash = commit_hash(output.stdout.trim_ascii_end())?;
+    output.status.success().then_some(hash)
+}
+
+/// Anything else than a hash, such as the `^hash` that git makes of `^main`, is not a single
+/// commit.
+fn commit_hash(text: &[u8]) -> Option<String> {
+    let is_hash = !text.is_empty() && text.iter().all(u8::is_ascii_hexdigit);
+    is_hash.then(|| String::from_utf8_lossy(text).into_owned())
 }
 
 /// The lines that differ between `from` (the index if `None`) and the working tree.
