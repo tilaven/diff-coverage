@@ -4,9 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
-use owo_colors::OwoColorize;
-
 use super::CoverageSink;
+use crate::util::messages;
 
 #[derive(Default)]
 pub struct CoverageStore {
@@ -97,11 +96,10 @@ impl CoverageStore {
                 let mut names: Vec<&str> = matches.iter().map(|key| name_of(key)).collect();
                 names.dedup();
                 if names.len() > 1 {
-                    eprintln!(
-                        "{} '{path}' matches several coverage entries, merging: {}",
-                        "Warning:".yellow().bold(),
+                    messages::warning(format_args!(
+                        "'{path}' matches several coverage entries, merging: {}",
                         names.join(", ")
-                    );
+                    ));
                 }
                 let mut merged = FileCoverage::default();
                 for key in matches {

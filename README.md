@@ -71,6 +71,8 @@ Coverage reports can be in the Cobertura, Clover, JaCoCo or LCOV format. The for
 - <a id="show-uncovered"></a>`--show-uncovered`: show the code of uncovered lines in the cli output (html and markdown always have it, html also colors the syntax of common languages). It is read from the files in the git repository or the current directory, so they have to be the version that the diff leads to
 - <a id="html-show-covered"></a>`--html-show-covered`: only for `--output html=PATH`. Show the code of covered lines too, marked green
 - <a id="annotation-level"></a>`--annotation-level <LEVEL>`: how GitHub shows the annotations of `--output github` (notice, warning or error, default: warning)
+- <a id="quiet"></a>`-q, --quiet`: show only the report and errors, no "Success" messages, warnings or notes
+- <a id="verbose"></a>`-v, --verbose`: also show the settings file, the loaded coverage reports with their formats, and the changed files that are in none of them. Helps when a result looks wrong
 - <a id="help"></a>`-h, --help`: show help
 - <a id="version"></a>`-V, --version`: show version
 
