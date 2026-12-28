@@ -107,32 +107,32 @@ diff-coverage 0.8.1 compared with the Python tool
 
 A pull request with 100 files:
 
-| Coverage format | ⚡ Faster | Less memory | Time | Time of diff_cover | Memory | Memory of diff_cover |
-|---|---:|---:|---:|---:|---:|---:|
-| Cobertura | **71×** | **12×** | 2.8 ms | 197 ms | 4.4 MB | 53.9 MB |
-| Clover | **74×** | **12×** | 2.8 ms | 208 ms | 4.4 MB | 54.6 MB |
-| JaCoCo | **89×** | **12×** | 3.0 ms | 264 ms | 4.4 MB | 51.7 MB |
-| LCOV | **61×** | **8×** | 2.9 ms | 175 ms | 4.5 MB | 37.6 MB |
+| Coverage format | Faster | Less memory | Time | Memory |
+|---|---:|---:|---:|---:|
+| Cobertura | ⚡ **71×** | **12×** | 2.8 ms vs. 197 ms | 4.4 MB vs. 53.9 MB |
+| Clover | ⚡ **74×** | **12×** | 2.8 ms vs. 208 ms | 4.4 MB vs. 54.6 MB |
+| JaCoCo | ⚡ **89×** | **12×** | 3.0 ms vs. 264 ms | 4.4 MB vs. 51.7 MB |
+| LCOV | ⚡ **61×** | **8×** | 2.9 ms vs. 175 ms | 4.5 MB vs. 37.6 MB |
 
 A very large diff with 3,000 files (41 MB):
 
-| Coverage format | ⚡ Faster | Less memory | Time | Time of diff_cover | Memory | Memory of diff_cover |
-|---|---:|---:|---:|---:|---:|---:|
-| Cobertura | **244×** | **94×** | 41 ms | 10.1 s | 8.3 MB | 781 MB |
-| Cobertura, 50 reports | **236×** | **86×** | 45 ms | 10.6 s | 9.1 MB | 781 MB |
-| Clover | **254×** | **98×** | 41 ms | 10.5 s | 8.3 MB | 817 MB |
-| JaCoCo | **3,000×** | **87×** | 47 ms | 142 s | 8.3 MB | 727 MB |
-| LCOV | **208×** | **29×** | 42 ms | 8.7 s | 10.1 MB | 289 MB |
+| Coverage format | Faster | Less memory | Time | Memory |
+|---|---:|---:|---:|---:|
+| Cobertura | ⚡ **244×** | **94×** | 41 ms vs. 10.1 s | 8.3 MB vs. 781 MB |
+| Cobertura, 50 reports | ⚡ **236×** | **86×** | 45 ms vs. 10.6 s | 9.1 MB vs. 781 MB |
+| Clover | ⚡ **254×** | **98×** | 41 ms vs. 10.5 s | 8.3 MB vs. 817 MB |
+| JaCoCo | ⚡ **3,000×** | **87×** | 47 ms vs. 142 s | 8.3 MB vs. 727 MB |
+| LCOV | ⚡ **208×** | **29×** | 42 ms vs. 8.7 s | 10.1 MB vs. 289 MB |
 
 Reports that show the source code, for a pull request with 600 files:
 
-| Report | ⚡ Faster | Less memory | Time | Time of diff_cover | Memory | Memory of diff_cover |
-|---|---:|---:|---:|---:|---:|---:|
-| HTML | **766×** | **79×** | 61 ms | 46.8 s | 6.7 MB | 528 MB |
-| Markdown | **1,300×** | **69×** | 32 ms | 42.0 s | 6.3 MB | 436 MB |
+| Report | Faster | Less memory | Time | Memory |
+|---|---:|---:|---:|---:|
+| HTML | ⚡ **766×** | **79×** | 61 ms vs. 46.8 s | 6.7 MB vs. 528 MB |
+| Markdown | ⚡ **1,300×** | **69×** | 32 ms vs. 42.0 s | 6.3 MB vs. 436 MB |
 
 Both tools found the same uncovered lines in every format.
-Median time and peak memory, measured with generated data on 4 CPUs; your numbers will differ.  
+Median time and peak memory, always diff-coverage vs. diff_cover. Measured with generated data on 4 CPUs; your numbers will differ.  
 [Full benchmark results](docs/benchmark_results.md)
 
 ## Installation
