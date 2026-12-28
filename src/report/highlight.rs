@@ -27,6 +27,8 @@ pub struct Highlighter {
     keywords: KeywordIndex,
     /// The ASCII characters that need a closer look, by their code.
     is_special: [bool; 128],
+    /// The bytes that start what can go on in the next line, see `skip_line`.
+    is_opener: [bool; 256],
     state: State,
     /// The word that ends the heredoc whose text comes in the next lines.
     heredoc: Option<String>,
@@ -66,12 +68,24 @@ impl Highlighter {
             language,
             keywords: KeywordIndex::new(language.keywords),
             is_special: language.special_characters(),
+            is_opener: language.openers(),
             state,
             heredoc: None,
             is_regex_next: false,
             has_no_more_regexes: false,
             tokens: Vec::new(),
         })
+    }
+
+    /// Reads a line whose tokens are not needed, only what it means for the lines after it.
+    pub fn skip_line(&mut self, text: &str) {
+        // Only a block comment, a string, a heredoc or the text around PHP code goes on in
+        // the next line. Most lines of code start none of them, and need not be read.
+        let is_code = matches!(self.state, State::Code) && self.heredoc.is_none();
+        let has_opener = |text: &str| text.bytes().any(|byte| self.is_opener[usize::from(byte)]);
+        if !is_code || has_opener(text) {
+            self.line(text);
+        }
     }
 
     /// Returns the tokens of the next line in order. `text` has no line end.
@@ -512,6 +526,21 @@ impl Language {
             is_special[usize::from(byte)] = true;
         }
         is_special
+    }
+
+    /// The first bytes of all that can go on in the next line.
+    fn openers(&self) -> [bool; 256] {
+        let strings = self.strings.iter().map(|rule| rule.open);
+        let comment = self.block_comment.map(|(open, _)| open);
+        let heredoc = self.heredoc.map(|_| "<");
+        let code_end = self.has_markup.then_some("?>");
+        // Every raw string has a `"`.
+        let openers = strings.chain(["\""]).chain(comment).chain(heredoc);
+        let mut is_opener = [false; 256];
+        for open in openers.chain(code_end) {
+            is_opener[usize::from(open.as_bytes()[0])] = true;
+        }
+        is_opener
     }
 
     fn starts_line_comment(&self, text: &str, start: usize) -> bool {
@@ -1072,6 +1101,45 @@ mod tests {
                         // Fails if the range splits a character.
                         assert!(line.get(token.range.clone()).is_some(), "{path} {line:?}");
                         end = token.range.end;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Skipped lines must leave the same state as lines that were read.
+    #[test]
+    fn skips_lines_without_changing_the_tokens_of_later_ones() {
+        const PIECES: &[&str] = &[
+            "\"", "'", "`", "/*", "*/", "//", "#", "r#", "R\"(", "<<EOF", "<<<EOF", "EOF", "<?",
+            "?>", "=begin", "=end", "\\", " ", "a", "if", "1", "(", ")", ".", ",", "=", "+", "$",
+        ];
+        let mut seed = 1u64;
+        let mut random = |limit: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 32) as usize % limit
+        };
+        for language in LANGUAGES {
+            let path = format!("a.{}", language.extensions[0]);
+            for _ in 0..2_000 {
+                let mut reading = Highlighter::for_path(&path).expect("language");
+                let mut skipping = Highlighter::for_path(&path).expect("language");
+                for _ in 0..6 {
+                    let mut line = String::new();
+                    for _ in 0..random(8) {
+                        // Mostly the last pieces, which open nothing, so that lines are skipped.
+                        line += match random(4) {
+                            0 => PIECES[random(PIECES.len())],
+                            _ => PIECES[PIECES.len() - 1 - random(11)],
+                        };
+                    }
+                    let tokens = reading.line(&line);
+                    if random(2) == 0 {
+                        skipping.skip_line(&line);
+                    } else {
+                        assert_eq!(skipping.line(&line), tokens, "{path} {line:?}");
                     }
                 }
             }

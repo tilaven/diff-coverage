@@ -119,18 +119,22 @@ fn read_snippets(
                 continue;
             }
             let text = printable(line);
+            if !is_shown {
+                if let Some(highlighter) = &mut highlighter {
+                    highlighter.skip_line(&text);
+                }
+                continue;
+            }
             let tokens = highlighter
                 .as_mut()
                 .map(|highlighter| highlighter.line(&text));
-            if is_shown {
-                snippet.lines.push(SnippetLine {
-                    number,
-                    text: text.into_owned(),
-                    tokens: tokens.unwrap_or_default().to_vec(),
-                    is_uncovered: uncovered_lines.binary_search(&number).is_ok(),
-                    is_covered: covered_lines.binary_search(&number).is_ok(),
-                });
-            }
+            snippet.lines.push(SnippetLine {
+                number,
+                text: text.into_owned(),
+                tokens: tokens.unwrap_or_default().to_vec(),
+                is_uncovered: uncovered_lines.binary_search(&number).is_ok(),
+                is_covered: covered_lines.binary_search(&number).is_ok(),
+            });
         }
         // The file can be shorter than it was when the diff was made.
         let mut shown = snippet.lines.iter();
