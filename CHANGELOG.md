@@ -1,3 +1,13 @@
+# 0.8.1 - 2026-12-28
+
+This release is only faster. Options, results and output are the same as in 0.8.0.
+
+Faster
+- Reports with source code: HTML takes about 60 ms instead of 330 ms for 600 files. Markdown and `--show-uncovered` take less than half the time. From 16 files on they use up to 4 threads and about 1 MB more memory
+- JaCoCo reports: about half the time
+- Clover, Cobertura and LCOV reports: about a quarter to a third less time for a large report
+- Without `--diff-file`: git is started less often, and the reports are read while it works. If git and a report both have a warning, the two can appear in a different order
+
 # 0.8.0 - 2026-12-28
 
 This release adds most of what diff_cover has and diff-coverage did not: git without a diff file, LCOV and JaCoCo, HTML and Markdown reports, GitHub annotations, and a settings file. Results for existing commands with `--diff-file` are the same as in 0.7.0.

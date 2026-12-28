@@ -101,22 +101,36 @@ With this file, `diff-coverage` needs no arguments.
 
 ## Performance highlights
 
-diff-coverage 0.8.0 compared with the Python tool
-[diff_cover](https://github.com/Bachmann1234/diff-cover) 12.0.0:
+diff-coverage 0.8.1 compared with the Python tool
+[diff_cover](https://github.com/Bachmann1234/diff-cover) 12.0.0, median time and peak memory.
 
-| Wall time (median) | diff-coverage | diff_cover | Faster |
-|---|---:|---:|---:|
-| Pull request with 100 files | **3.3 ms** | 203 ms | 61× |
-| Very large diff, one report | **55 ms** | 9.8 s | 179× |
-| Very large diff, 50 reports | **41 ms** | 10.6 s | 255× |
+A pull request with 100 files:
 
-| Peak memory (median) | diff-coverage | diff_cover | Less memory |
-|---|---:|---:|---:|
-| Pull request with 100 files | **4.3 MB** | 53.8 MB | 12× |
-| Very large diff, one report | **8.6 MB** | 781 MB | 91× |
-| Very large diff, 50 reports | **9.4 MB** | 781 MB | 83× |
+| Coverage format | diff-coverage | diff_cover | Faster | Memory | Memory of diff_cover |
+|---|---:|---:|---:|---:|---:|
+| Cobertura | **2.8 ms** | 197 ms | 71× | **4.4 MB** | 53.9 MB |
+| Clover | **2.8 ms** | 208 ms | 74× | **4.4 MB** | 54.6 MB |
+| JaCoCo | **3.0 ms** | 264 ms | 89× | **4.4 MB** | 51.7 MB |
+| LCOV | **2.9 ms** | 175 ms | 61× | **4.5 MB** | 37.6 MB |
 
-The very large diff has 41 MB and 3,000 files, its coverage 44 MB. Both tools found the same uncovered lines.
+A very large diff with 3,000 files (41 MB):
+
+| Coverage format | diff-coverage | diff_cover | Faster | Memory | Memory of diff_cover |
+|---|---:|---:|---:|---:|---:|
+| Cobertura | **41 ms** | 10.1 s | 244× | **8.3 MB** | 781 MB |
+| Cobertura, 50 reports | **45 ms** | 10.6 s | 236× | **9.1 MB** | 781 MB |
+| Clover | **41 ms** | 10.5 s | 254× | **8.3 MB** | 817 MB |
+| JaCoCo | **47 ms** | 142 s | 3,000× | **8.3 MB** | 727 MB |
+| LCOV | **42 ms** | 8.7 s | 208× | **10.1 MB** | 289 MB |
+
+Reports that show the source code, for a pull request with 600 files:
+
+| Report | diff-coverage | diff_cover | Faster | Memory | Memory of diff_cover |
+|---|---:|---:|---:|---:|---:|
+| HTML | **61 ms** | 46.8 s | 766× | **6.7 MB** | 528 MB |
+| Markdown | **32 ms** | 42.0 s | 1,300× | **6.3 MB** | 436 MB |
+
+Both tools found the same uncovered lines in every format.
 Measured with generated data on 4 CPUs; your numbers will differ.  
 [Full benchmark results](docs/benchmark_results.md)
 
