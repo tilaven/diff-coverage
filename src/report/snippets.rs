@@ -126,7 +126,7 @@ fn read_snippets(
                 snippet.lines.push(SnippetLine {
                     number,
                     text,
-                    tokens: tokens.unwrap_or_default(),
+                    tokens: tokens.unwrap_or_default().to_vec(),
                     is_uncovered: uncovered_lines.binary_search(&number).is_ok(),
                     is_covered: covered_lines.binary_search(&number).is_ok(),
                 });

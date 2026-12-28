@@ -4,6 +4,8 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
+use memchr::memchr2;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
     Keyword,
@@ -22,6 +24,9 @@ pub struct Token {
 /// Reads the lines of one file, in order from the first one.
 pub struct Highlighter {
     language: &'static Language,
+    keywords: KeywordIndex,
+    /// The ASCII characters that need a closer look, by their code.
+    is_special: [bool; 128],
     state: State,
     /// The word that ends the heredoc whose text comes in the next lines.
     heredoc: Option<String>,
@@ -30,6 +35,8 @@ pub struct Highlighter {
     /// Set once a `/` turned out to have no end in this line. Searching for the end of each
     /// later one too would take too long.
     has_no_more_regexes: bool,
+    /// The tokens of the last line, kept to use the memory again.
+    tokens: Vec<Token>,
 }
 
 /// What the next byte is part of.
@@ -57,20 +64,23 @@ impl Highlighter {
         };
         Some(Self {
             language,
+            keywords: KeywordIndex::new(language.keywords),
+            is_special: language.special_characters(),
             state,
             heredoc: None,
             is_regex_next: false,
             has_no_more_regexes: false,
+            tokens: Vec::new(),
         })
     }
 
     /// Returns the tokens of the next line in order. `text` has no line end.
-    pub fn line(&mut self, text: &str) -> Vec<Token> {
-        let mut tokens = Vec::new();
+    pub fn line(&mut self, text: &str) -> &[Token] {
+        self.tokens.clear();
         let mut position = self.read_heredoc(text);
         if position > 0 {
             let range = 0..position;
-            tokens.push(Token {
+            self.tokens.push(Token {
                 kind: TokenKind::String,
                 range,
             });
@@ -89,7 +99,7 @@ impl Highlighter {
             };
             if let Some(kind) = kind {
                 let range = start..position;
-                tokens.push(Token { kind, range });
+                self.tokens.push(Token { kind, range });
             }
         }
 
@@ -101,7 +111,7 @@ impl Highlighter {
                 self.state = State::Code;
             }
         }
-        tokens
+        &self.tokens
     }
 
     /// Returns the end of the heredoc text in this line, 0 if there is none.
@@ -125,11 +135,29 @@ impl Highlighter {
     fn read_code(&mut self, text: &str, start: usize) -> (Option<TokenKind>, usize) {
         let language = self.language;
         let rest = &text[start..];
+        let Some(&byte) = rest.as_bytes().first() else {
+            return (None, text.len());
+        };
+        // Nearly all code is names, spaces and simple punctuation, so these come first.
+        if byte == b' ' {
+            let spaces = rest.bytes().take_while(|&byte| byte == b' ').count();
+            return (None, start + spaces);
+        }
+        if is_ascii_word_char(byte) {
+            return self.read_word(text, start);
+        }
+        if self.is_special.get(usize::from(byte)) == Some(&false) {
+            self.is_regex_next = !matches!(byte, b')' | b']' | b'}');
+            return (None, start + 1);
+        }
         let Some(first) = rest.chars().next() else {
             return (None, text.len());
         };
         if first.is_whitespace() {
             return (None, start + first.len_utf8());
+        }
+        if is_word_char(first) {
+            return self.read_word(text, start);
         }
 
         if language.has_markup && rest.starts_with("?>") {
@@ -163,23 +191,10 @@ impl Highlighter {
             }
             self.has_no_more_regexes = true;
         }
-        if first.is_ascii_digit() {
-            let length = number_length(rest, language.has_quotes_in_numbers);
-            return (Some(TokenKind::Number), start + length);
-        }
         // The `'` is one of a lifetime. A `$`, `@` or `#` belongs to the name after it, so
         // `$class` is no keyword.
-        if is_word_char(first) || matches!(first, '\'' | '$' | '@' | '#') {
-            let first_length = first.len_utf8();
-            let length = first_length + word_length(&rest[first_length..]);
-            let is_member = text[..start].ends_with(language.member_access)
-                // Two dots are a range or a spread.
-                && !text[..start].ends_with("..");
-            if is_member || !language.keywords.contains(&&rest[..length]) {
-                return (None, start + length);
-            }
-            self.is_regex_next = !matches!(&rest[..length], "this" | "super" | "self" | "end");
-            return (Some(TokenKind::Keyword), start + length);
+        if matches!(first, '\'' | '$' | '@' | '#') {
+            return self.read_name(text, start);
         }
         if first == '<' {
             let count = rest.len() - rest.trim_start_matches('<').len();
@@ -193,8 +208,40 @@ impl Highlighter {
             let escaped = rest[1..].chars().next().map_or(0, char::len_utf8);
             return (None, start + 1 + escaped);
         }
-        self.is_regex_next = !matches!(first, ')' | ']' | '}' | '<');
+        self.is_regex_next = true;
         (None, start + first.len_utf8())
+    }
+
+    /// Reads what starts with a letter, a digit or `_`.
+    fn read_word(&mut self, text: &str, start: usize) -> (Option<TokenKind>, usize) {
+        let rest = &text[start..];
+        self.is_regex_next = false;
+        if let Some((open_length, rule)) = self.language.raw_string_start(rest) {
+            self.state = State::String(rule);
+            let end = self.read_string(text, start + open_length);
+            return (Some(TokenKind::String), end);
+        }
+        if rest.starts_with(|ch: char| ch.is_ascii_digit()) {
+            let length = number_length(rest, self.language.has_quotes_in_numbers);
+            return (Some(TokenKind::Number), start + length);
+        }
+        self.read_name(text, start)
+    }
+
+    /// Reads a name or a keyword. Its first character can be any one.
+    fn read_name(&mut self, text: &str, start: usize) -> (Option<TokenKind>, usize) {
+        let language = self.language;
+        let first_length = text[start..].chars().next().map_or(0, char::len_utf8);
+        let end = start + first_length + word_length(&text[start + first_length..]);
+        let name = &text[start..end];
+        let is_member = text[..start].ends_with(language.member_access)
+            // Two dots are a range or a spread.
+            && !text[..start].ends_with("..");
+        if is_member || !self.keywords.contains(name) {
+            return (None, end);
+        }
+        self.is_regex_next = !matches!(name, "this" | "super" | "self" | "end");
+        (Some(TokenKind::Keyword), end)
     }
 
     /// Returns the end of the string in this line, looking for it from `position` on.
@@ -202,7 +249,14 @@ impl Highlighter {
         let State::String(rule) = &self.state else {
             return position;
         };
-        while position < text.len() {
+        let close_start = rule.close.as_bytes()[0];
+        // Goes from one byte that can matter to the next.
+        while let Some(length) = text
+            .as_bytes()
+            .get(position..)
+            .and_then(|rest| memchr2(close_start, b'\\', rest))
+        {
+            position += length;
             let rest = &text.as_bytes()[position..];
             if rule.has_escapes && rest[0] == b'\\' {
                 position += 2;
@@ -231,7 +285,10 @@ impl Highlighter {
         else {
             return position;
         };
-        while position < text.len() {
+        let (open_start, close_start) = (open.as_bytes()[0], close.as_bytes()[0]);
+        // Goes from one byte that can matter to the next.
+        while let Some(length) = memchr2(open_start, close_start, &text.as_bytes()[position..]) {
+            position += length;
             let rest = &text.as_bytes()[position..];
             if rest.starts_with(open.as_bytes()) && (*depth == 0 || self.language.nests_comments) {
                 *depth += 1;
@@ -265,7 +322,17 @@ fn is_word_char(ch: char) -> bool {
     ch == '_' || ch.is_alphanumeric()
 }
 
+fn is_ascii_word_char(byte: u8) -> bool {
+    byte == b'_' || byte.is_ascii_alphanumeric()
+}
+
 fn word_length(text: &str) -> usize {
+    // Nearly all words are ASCII, where a look at the bytes is enough.
+    match text.bytes().position(|byte| !is_ascii_word_char(byte)) {
+        Some(end) if text.as_bytes()[end].is_ascii() => return end,
+        None => return text.len(),
+        Some(_) => {}
+    }
     text.find(|ch| !is_word_char(ch)).unwrap_or(text.len())
 }
 
@@ -366,8 +433,46 @@ enum RawStrings {
     Cpp,
 }
 
+/// Finds out quickly whether a name is a keyword. Most are not.
+struct KeywordIndex {
+    keywords: &'static [&'static str],
+    /// The keywords that start with each ASCII character.
+    by_first: [KeywordGroup; 128],
+}
+
+#[derive(Clone, Copy, Default)]
+struct KeywordGroup {
+    /// Where the first one is in `keywords`.
+    start: usize,
+    /// The lengths of all of them, one bit for each.
+    lengths: u32,
+}
+
+impl KeywordIndex {
+    fn new(keywords: &'static [&'static str]) -> Self {
+        let mut by_first = [KeywordGroup::default(); 128];
+        for (index, keyword) in keywords.iter().enumerate() {
+            let group = &mut by_first[usize::from(keyword.as_bytes()[0])];
+            if group.lengths == 0 {
+                group.start = index;
+            }
+            group.lengths |= 1 << keyword.len();
+        }
+        Self { keywords, by_first }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        let first = name.bytes().next().map_or(0, usize::from);
+        let group = self.by_first.get(first).copied().unwrap_or_default();
+        name.len() < 32
+            && group.lengths & (1 << name.len()) != 0
+            && self.keywords[group.start..].contains(&name)
+    }
+}
+
 struct Language {
     extensions: &'static [&'static str],
+    /// Those with the same first character are next to each other.
     keywords: &'static [&'static str],
     line_comments: &'static [&'static str],
     block_comment: Option<(&'static str, &'static str)>,
@@ -391,6 +496,24 @@ struct Language {
 }
 
 impl Language {
+    /// All ASCII characters but letters, digits, `_` and those that never start or change
+    /// anything, such as `(` or `,`.
+    fn special_characters(&self) -> [bool; 128] {
+        let block_comment = self.block_comment.map(|(open, _)| open);
+        let opens = self.strings.iter().map(|rule| rule.open);
+        let mut is_special = [false; 128];
+        // What `read_code` looks for in any language.
+        let general = "\t\n\x0b\x0c\r?#/'$@<\\".bytes();
+        let own = opens
+            .chain(self.line_comments.iter().copied())
+            .chain(block_comment)
+            .map(|open| open.as_bytes()[0]);
+        for byte in general.chain(own) {
+            is_special[usize::from(byte)] = true;
+        }
+        is_special
+    }
+
     fn starts_line_comment(&self, text: &str, start: usize) -> bool {
         let rest = &text[start..];
         if !self.line_comments.iter().any(|open| rest.starts_with(open)) {
@@ -753,7 +876,7 @@ mod tests {
                     TokenKind::Comment => 'c',
                     TokenKind::Number => 'n',
                 };
-                found.push(format!("{kind}:{}", &line[token.range]));
+                found.push(format!("{kind}:{}", &line[token.range.clone()]));
             }
         }
         found
@@ -766,6 +889,22 @@ mod tests {
         }
         for path in ["", "Makefile", "a.txt", "a.", "dir.rs/file", "rs"] {
             assert!(Highlighter::for_path(path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn languages_are_as_the_search_for_tokens_expects() {
+        for language in LANGUAGES {
+            assert!(language.keywords.is_sorted(), "{:?}", language.extensions);
+            for keyword in language.keywords {
+                assert!(keyword.is_ascii() && keyword.len() < 32, "{keyword}");
+            }
+            let opens = language.strings.iter().map(|rule| rule.open);
+            let comments = language.line_comments.iter().copied();
+            let block_comment = language.block_comment.map(|(open, _)| open);
+            for open in opens.chain(comments).chain(block_comment) {
+                assert!(!open.starts_with(super::is_word_char), "{open}");
+            }
         }
     }
 
