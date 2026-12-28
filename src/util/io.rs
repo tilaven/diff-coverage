@@ -1,8 +1,52 @@
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
+
+use memchr::memchr;
 
 /// Buffer size for diffs, reports and long output. They can be tens of megabytes, and the
 /// 8 KB that the standard library uses would need eight times as many system calls.
 pub(crate) const BUFFER_SIZE: usize = 64 * 1024;
+
+/// Reads lines without copying them out of the buffer of the reader.
+pub(crate) struct Lines<R> {
+    reader: R,
+    /// Length of the last line, if it is still in the buffer of the reader.
+    used: usize,
+    /// The last line, if it did not fit in that buffer.
+    long: Vec<u8>,
+}
+
+impl<R: BufRead> Lines<R> {
+    pub(crate) fn new(reader: R) -> Self {
+        Lines {
+            reader,
+            used: 0,
+            long: Vec::new(),
+        }
+    }
+
+    /// The next line with its line end, or `None` at the end of the input.
+    pub(crate) fn next(&mut self) -> io::Result<Option<&[u8]>> {
+        self.reader.consume(self.used);
+        self.used = 0;
+
+        let newline = match self.reader.fill_buf() {
+            Ok([]) => return Ok(None),
+            Ok(buffer) => memchr(b'\n', buffer),
+            // `read_until` tries again.
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => None,
+            Err(err) => return Err(err),
+        };
+        if let Some(newline) = newline {
+            self.used = newline + 1;
+            // Not a new read: the buffer still has the line.
+            return Ok(Some(&self.reader.fill_buf()?[..=newline]));
+        }
+
+        self.long.clear();
+        let length = self.reader.read_until(b'\n', &mut self.long)?;
+        Ok((length > 0).then_some(&self.long[..]))
+    }
+}
 
 /// A `BufWriter` that is quick for output made of many short pieces.
 ///

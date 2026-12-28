@@ -1,5 +1,7 @@
 use std::io::Write;
 
+use memchr::memchr;
+
 use super::snippets::Snippet;
 use super::{format_line_ranges, format_percent, CoverageReport, ReportGenerator, SourceDirs};
 use crate::util::io::PieceWriter;
@@ -108,6 +110,10 @@ fn table_cell(text: &str) -> String {
 }
 
 fn longest_backticks(text: &str) -> usize {
+    // Most lines have none, which is quicker to find out.
+    if memchr(b'`', text.as_bytes()).is_none() {
+        return 0;
+    }
     text.split(|ch| ch != '`').map(str::len).max().unwrap_or(0)
 }
 
