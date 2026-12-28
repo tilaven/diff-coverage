@@ -109,27 +109,27 @@ A pull request with 100 files:
 
 | Format | Faster | Less memory | Time | Memory |
 |---|---:|---:|---:|---:|
-| Cobertura | ⚡&nbsp;**71×** | **12×** | 2.8 ms vs. 197 ms | 4.4 MB vs. 53.9 MB |
-| Clover | ⚡&nbsp;**74×** | **12×** | 2.8 ms vs. 208 ms | 4.4 MB vs. 54.6 MB |
-| JaCoCo | ⚡&nbsp;**89×** | **12×** | 3.0 ms vs. 264 ms | 4.4 MB vs. 51.7 MB |
-| LCOV | ⚡&nbsp;**61×** | **8×** | 2.9 ms vs. 175 ms | 4.5 MB vs. 37.6 MB |
+| Cobertura | ⚡&nbsp;**71×** | **12×** | 2.8&nbsp;ms vs. 197&nbsp;ms | 4.4&nbsp;MB vs. 53.9&nbsp;MB |
+| Clover | ⚡&nbsp;**74×** | **12×** | 2.8&nbsp;ms vs. 208&nbsp;ms | 4.4&nbsp;MB vs. 54.6&nbsp;MB |
+| JaCoCo | ⚡&nbsp;**89×** | **12×** | 3.0&nbsp;ms vs. 264&nbsp;ms | 4.4&nbsp;MB vs. 51.7&nbsp;MB |
+| LCOV | ⚡&nbsp;**61×** | **8×** | 2.9&nbsp;ms vs. 175&nbsp;ms | 4.5&nbsp;MB vs. 37.6&nbsp;MB |
 
 A very large diff with 3,000 files (41 MB):
 
 | Format | Faster | Less memory | Time | Memory |
 |---|---:|---:|---:|---:|
-| Cobertura | ⚡&nbsp;**244×** | **94×** | 41 ms vs. 10.1 s | 8.3 MB vs. 781 MB |
-| Cobertura, 50 reports | ⚡&nbsp;**236×** | **86×** | 45 ms vs. 10.6 s | 9.1 MB vs. 781 MB |
-| Clover | ⚡&nbsp;**254×** | **98×** | 41 ms vs. 10.5 s | 8.3 MB vs. 817 MB |
-| JaCoCo | ⚡&nbsp;**3,000×** | **87×** | 47 ms vs. 142 s | 8.3 MB vs. 727 MB |
-| LCOV | ⚡&nbsp;**208×** | **29×** | 42 ms vs. 8.7 s | 10.1 MB vs. 289 MB |
+| Cobertura | ⚡&nbsp;**244×** | **94×** | 41&nbsp;ms vs. 10.1&nbsp;s | 8.3&nbsp;MB vs. 781&nbsp;MB |
+| Cobertura, 50 reports | ⚡&nbsp;**236×** | **86×** | 45&nbsp;ms vs. 10.6&nbsp;s | 9.1&nbsp;MB vs. 781&nbsp;MB |
+| Clover | ⚡&nbsp;**254×** | **98×** | 41&nbsp;ms vs. 10.5&nbsp;s | 8.3&nbsp;MB vs. 817&nbsp;MB |
+| JaCoCo | ⚡&nbsp;**3,000×** | **87×** | 47&nbsp;ms vs. 142&nbsp;s | 8.3&nbsp;MB vs. 727&nbsp;MB |
+| LCOV | ⚡&nbsp;**208×** | **29×** | 42&nbsp;ms vs. 8.7&nbsp;s | 10.1&nbsp;MB vs. 289&nbsp;MB |
 
 Reports that show the source code, for a pull request with 600 files:
 
 | Report | Faster | Less memory | Time | Memory |
 |---|---:|---:|---:|---:|
-| HTML | ⚡&nbsp;**766×** | **79×** | 61 ms vs. 46.8 s | 6.7 MB vs. 528 MB |
-| Markdown | ⚡&nbsp;**1,300×** | **69×** | 32 ms vs. 42.0 s | 6.3 MB vs. 436 MB |
+| HTML | ⚡&nbsp;**766×** | **79×** | 61&nbsp;ms vs. 46.8&nbsp;s | 6.7&nbsp;MB vs. 528&nbsp;MB |
+| Markdown | ⚡&nbsp;**1,300×** | **69×** | 32&nbsp;ms vs. 42.0&nbsp;s | 6.3&nbsp;MB vs. 436&nbsp;MB |
 
 Both tools found the same uncovered lines in every format.
 Median time and peak memory, always diff-coverage vs. diff_cover. Measured with generated data on 4 CPUs; your numbers will differ.  
