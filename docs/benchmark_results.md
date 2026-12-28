@@ -1,5 +1,32 @@
 # Benchmark results
 
+## 0.8.0, December 2026
+
+- Tools: diff-coverage 0.8.0 (own release build, x86_64 Linux with glibc), diff_cover 12.0.0 on Python 3.13
+- Machine, data and method are the same as for 0.7.0 below
+- Both tools found the same uncovered lines in each benchmark
+
+### Pull request with 100 files
+
+| Tool | Runs | Wall time median | min | max | CPU time median | Peak memory median | max |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| diff-coverage 0.8.0 | 100 | 3.3 ms | 3.2 ms | 4.2 ms | 4.3 ms | 4.3 MB | 4.6 MB |
+| diff_cover 12.0.0 | 20 | 203 ms | 197 ms | 209 ms | 203 ms | 53.8 MB | 54.2 MB |
+
+### Very large diff, one report
+
+| Tool | Runs | Wall time median | min | max | CPU time median | Peak memory median | max |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| diff-coverage 0.8.0 | 100 | 55 ms | 54 ms | 72 ms | 82 ms | 8.6 MB | 8.8 MB |
+| diff_cover 12.0.0 | 5 | 9.8 s | 9.7 s | 9.9 s | 9.8 s | 781 MB | 781 MB |
+
+### Very large diff, 50 reports
+
+| Tool | Runs | Wall time median | min | max | CPU time median | Peak memory median | max |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| diff-coverage 0.8.0 | 100 | 41 ms | 41 ms | 52 ms | 90 ms | 9.4 MB | 9.7 MB |
+| diff_cover 12.0.0 | 5 | 10.6 s | 10.6 s | 10.6 s | 10.6 s | 781 MB | 781 MB |
+
 ## 0.7.0, December 2026
 
 - Tools: diff-coverage 0.7.0 and 0.6.1 (own release builds, x86_64 Linux with glibc), diff_cover 12.0.0 on Python 3.13
