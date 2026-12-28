@@ -1,13 +1,14 @@
-use std::io::{BufReader, Error, ErrorKind, Read, Result};
+use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Result};
 use std::path::{Component, Path, PathBuf};
 
+use memchr::memchr;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 
 use super::cobertura::read_attribute;
 use super::{
     detect_format, parse_plain_number, parse_u32_lossy, read_number, read_plain_lines,
-    visit_plain_attributes, CoverageParser, CoverageSink, Format, Line,
+    skip_white_space, visit_plain_attributes, CoverageParser, CoverageSink, Format, Line,
 };
 use crate::util::path::{current_dir, normalize_path};
 
@@ -152,8 +153,34 @@ impl CoverageParser for JacocoParser {
                 ),
                 _ => false,
             };
+            if after_tag && !line_is_read {
+                skip_counters(&mut xml);
+            }
         }
     }
+}
+
+/// Skips the `<counter .../>` elements that come next, as long as they are written the way
+/// JaCoCo does and are complete in the buffer. They are only totals, but there are more of
+/// them than of anything else. Call it only where `read_plain_lines` may be called.
+fn skip_counters<R: Read>(xml: &mut Reader<BufReader<R>>) {
+    let mut stream = xml.stream();
+    let buffer = stream.get_ref().buffer();
+    let mut rest = skip_white_space(buffer);
+    while let Some(after) = skip_counter(rest) {
+        rest = skip_white_space(after);
+    }
+    let used = buffer.len() - rest.len();
+    stream.consume(used);
+}
+
+/// The bytes after the counter at the start of `bytes`.
+fn skip_counter(bytes: &[u8]) -> Option<&[u8]> {
+    let kind = bytes.strip_prefix(b"<counter type=\"")?;
+    let rest = &kind[memchr(b'"', kind)?..];
+    let (_, rest) = read_number(rest.strip_prefix(b"\" missed=\"")?, b'"')?;
+    let (_, rest) = read_number(rest.strip_prefix(b" covered=\"")?, b'"')?;
+    rest.strip_prefix(b"/>")
 }
 
 fn invalid_data(message: impl Into<String>) -> Error {
@@ -289,6 +316,34 @@ mod tests {
         let file = store.get("com/x/A.java").expect("file");
         assert_eq!(file.measured_lines(), [1, 2, 3, 4, 5]);
         assert_eq!(file.covered_lines(), [1, 3, 4]);
+    }
+
+    #[test]
+    fn skips_only_counters_written_the_usual_way() {
+        let usual = br#"<counter type="A>B" missed="1" covered="20"/>"#;
+        assert_eq!(super::skip_counter(usual), Some(&b""[..]));
+        for other in [
+            r#"<counter type="LINE" missed="1" covered="2">"#,
+            r#"<counter type="LINE" missed="1" covered="2" />"#,
+            r#"<counter type="LINE" missed="1" covered="2""#,
+            r#"<counter type="LINE" missed="" covered="2"/>"#,
+            r#"<counter missed="1" covered="2" type="LINE"/>"#,
+            "<counters/>",
+        ] {
+            assert_eq!(super::skip_counter(other.as_bytes()), None, "{other}");
+        }
+
+        let counter = r#"<counter type="LINE" missed="1" covered="2"/>"#;
+        let store = parse(
+            &format!(
+                r#"<report name="a"><package name="x">{counter}
+                <sourcefile name="A.java">{counter}{counter}<line nr="1" ci="1"/>
+                <counter></counter>{counter}<line nr="2" ci="1"/></sourcefile></package></report>"#
+            ),
+            &[],
+        );
+        let file = store.get("x/A.java").expect("file");
+        assert_eq!(file.covered_lines(), [1, 2]);
     }
 
     #[test]
