@@ -3,7 +3,9 @@ use std::io::Write;
 
 use super::highlight::TokenKind;
 use super::snippets::{Snippet, SnippetLine};
-use super::{format_line_ranges, format_percent, CoverageReport, ReportGenerator, SourceDirs};
+use super::{
+    format_line_ranges, format_percent, write_parts, CoverageReport, ReportGenerator, SourceDirs,
+};
 use crate::util::io::PieceWriter;
 
 /// The start of the page. It needs no other files, and the policy makes the browser refuse
@@ -62,25 +64,29 @@ impl HtmlReportGenerator<'_> {
             writeln!(out, "</ul>")?;
         }
 
-        for (index, file) in report.uncovered_files.iter().enumerate() {
+        // The path, the uncovered and the covered lines of every file to show.
+        let mut files: Vec<(&str, &[u32], &[u32])> = Vec::new();
+        for file in &report.uncovered_files {
             let covered_lines = if self.show_covered {
                 &file.covered_line_numbers[..]
             } else {
                 &[]
             };
-            self.write_file(
-                index,
-                &file.path,
-                &file.uncovered_lines,
-                covered_lines,
-                &mut out,
-            )?;
+            files.push((&file.path, &file.uncovered_lines, covered_lines));
         }
         if self.show_covered {
-            for (index, file) in (report.uncovered_files.len()..).zip(&report.covered_files) {
-                self.write_file(index, &file.path, &[], &file.covered_line_numbers, &mut out)?;
+            for file in &report.covered_files {
+                files.push((&file.path, &[], &file.covered_line_numbers));
             }
         }
+        let files: Vec<_> = files.into_iter().enumerate().collect();
+        write_parts(
+            &files,
+            |&(index, (path, uncovered_lines, covered_lines)), out| {
+                self.write_file(index, path, uncovered_lines, covered_lines, out)
+            },
+            &mut out,
+        )?;
         writeln!(out, "</body>\n</html>")?;
         out.flush()
     }

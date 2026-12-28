@@ -3,7 +3,10 @@ use std::io::Write;
 use memchr::memchr;
 
 use super::snippets::Snippet;
-use super::{format_line_ranges, format_percent, CoverageReport, ReportGenerator, SourceDirs};
+use super::{
+    format_line_ranges, format_percent, write_parts, CoverageReport, ReportGenerator, SourceDirs,
+    UncoveredFile,
+};
 use crate::util::io::PieceWriter;
 
 /// Writes a report for a pull request comment or the summary of a GitHub Actions job.
@@ -45,17 +48,16 @@ fn write_markdown(
         }
     }
 
-    for file in &report.uncovered_files {
+    let write_file = |file: &UncoveredFile, out: &mut dyn Write| {
         writeln!(out, "\n## {}", code_span(&file.path))?;
         match sources.snippets(file) {
-            Some(snippets) => {
-                for snippet in &snippets {
-                    write_snippet(snippet, &mut out)?;
-                }
-            }
-            None => writeln!(out, "\nSource file not found.")?,
+            Some(snippets) => snippets
+                .iter()
+                .try_for_each(|snippet| write_snippet(snippet, out)),
+            None => writeln!(out, "\nSource file not found."),
         }
-    }
+    };
+    write_parts(&report.uncovered_files, write_file, &mut out)?;
     out.flush()
 }
 
