@@ -6,8 +6,8 @@ use quick_xml::Reader;
 
 use super::cobertura::read_attribute;
 use super::{
-    detect_format, parse_plain_number, parse_u32_lossy, read_plain_lines, visit_plain_attributes,
-    CoverageParser, CoverageSink, Format, Line,
+    detect_format, parse_plain_number, parse_u32_lossy, read_number, read_plain_lines,
+    visit_plain_attributes, CoverageParser, CoverageSink, Format, Line,
 };
 use crate::util::path::{current_dir, normalize_path};
 
@@ -163,6 +163,10 @@ fn invalid_data(message: impl Into<String>) -> Error {
 /// Fast path of `read_line_attributes`, `None` if the line needs the full one. Also returns
 /// the bytes after the attributes.
 fn read_plain_attributes(attributes: &[u8], branch_coverage: bool) -> Option<(Line, &[u8])> {
+    if let Some((line, rest)) = read_usual_attributes(attributes, branch_coverage) {
+        return Some((Some(line), rest));
+    }
+
     let mut number = None;
     let mut covered_instructions = 0;
     let mut missed_branches = 0;
@@ -180,6 +184,26 @@ fn read_plain_attributes(attributes: &[u8], branch_coverage: bool) -> Option<(Li
     }
     let line = number.map(|number| (number, covered_instructions));
     Some((line, rest))
+}
+
+/// Shortcut for the attributes the way JaCoCo writes them. `read_plain_attributes` looks at
+/// all others.
+fn read_usual_attributes(attributes: &[u8], branch_coverage: bool) -> Option<((u32, u32), &[u8])> {
+    let (number, rest) = read_number(attributes.strip_prefix(b" nr=\"")?, b'"')?;
+    let (_, rest) = read_number(rest.strip_prefix(b" mi=\"")?, b'"')?;
+    let (covered_instructions, rest) = read_number(rest.strip_prefix(b" ci=\"")?, b'"')?;
+    let (missed_branches, rest) = read_number(rest.strip_prefix(b" mb=\"")?, b'"')?;
+    let (_, rest) = read_number(rest.strip_prefix(b" cb=\"")?, b'"')?;
+    if rest.starts_with(b" ") {
+        return None;
+    }
+    let misses_branch = branch_coverage && missed_branches > 0;
+    let hits = if misses_branch {
+        0
+    } else {
+        covered_instructions
+    };
+    Some(((number, hits), rest))
 }
 
 /// The number of a line and how many of its instructions ran. JaCoCo does not know how
