@@ -1,5 +1,55 @@
 # Benchmark results
 
+## 0.8.1, December 2026
+
+- Tools: diff-coverage 0.8.1 (own release build, x86_64 Linux with glibc), diff_cover 12.0.0 on Python 3.13
+- Machine and method are the same as for 0.7.0 below. The reports of all formats have the same coverage in them
+- diff_cover ran with `--src-roots .` for JaCoCo, because the paths in the diff start at the root of the project
+- Both tools found the same uncovered lines in each benchmark
+
+### Pull request with 100 files
+
+Input: diff of 1.4 MB (59,900 lines), one report of 1.5 MB (Cobertura), 1.7 MB (Clover), 2.0 MB (JaCoCo) or 0.5 MB (LCOV)
+
+| Input | Tool | Runs | Wall time median | min | max | CPU time median | Peak memory median | max |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Cobertura | diff-coverage 0.8.1 | 100 | 2.8 ms | 2.7 ms | 3.3 ms | 3.4 ms | 4.4 MB | 4.5 MB |
+| Cobertura | diff_cover 12.0.0 | 20 | 197 ms | 192 ms | 237 ms | 197 ms | 53.9 MB | 54.3 MB |
+| Clover | diff-coverage 0.8.1 | 100 | 2.8 ms | 2.7 ms | 3.2 ms | 3.5 ms | 4.4 MB | 4.5 MB |
+| Clover | diff_cover 12.0.0 | 20 | 208 ms | 202 ms | 211 ms | 208 ms | 54.6 MB | 55.4 MB |
+| JaCoCo | diff-coverage 0.8.1 | 100 | 3.0 ms | 2.9 ms | 3.4 ms | 3.9 ms | 4.4 MB | 4.6 MB |
+| JaCoCo | diff_cover 12.0.0 | 20 | 264 ms | 259 ms | 310 ms | 264 ms | 51.7 MB | 52.5 MB |
+| LCOV | diff-coverage 0.8.1 | 100 | 2.9 ms | 2.7 ms | 3.3 ms | 3.6 ms | 4.5 MB | 4.7 MB |
+| LCOV | diff_cover 12.0.0 | 20 | 175 ms | 169 ms | 178 ms | 175 ms | 37.6 MB | 37.8 MB |
+
+### Very large diff
+
+Input: diff of 41 MB (1,797,000 lines, 3,000 files), one report of 44 MB (Cobertura), 51 MB (Clover), 60 MB (JaCoCo) or 16 MB (LCOV), or 50 Cobertura reports of 0.88 MB each
+
+| Input | Tool | Runs | Wall time median | min | max | CPU time median | Peak memory median | max |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Cobertura | diff-coverage 0.8.1 | 100 | 41 ms | 40 ms | 71 ms | 62 ms | 8.3 MB | 8.4 MB |
+| Cobertura | diff_cover 12.0.0 | 5 | 10.1 s | 9.9 s | 10.8 s | 10.1 s | 781 MB | 781 MB |
+| Cobertura, 50 reports | diff-coverage 0.8.1 | 100 | 45 ms | 42 ms | 67 ms | 73 ms | 9.1 MB | 9.4 MB |
+| Cobertura, 50 reports | diff_cover 12.0.0 | 5 | 10.6 s | 10.5 s | 10.6 s | 10.6 s | 781 MB | 781 MB |
+| Clover | diff-coverage 0.8.1 | 100 | 41 ms | 41 ms | 55 ms | 64 ms | 8.3 MB | 8.4 MB |
+| Clover | diff_cover 12.0.0 | 5 | 10.5 s | 10.1 s | 10.7 s | 10.5 s | 817 MB | 817 MB |
+| JaCoCo | diff-coverage 0.8.1 | 100 | 47 ms | 46 ms | 73 ms | 75 ms | 8.3 MB | 8.4 MB |
+| JaCoCo | diff_cover 12.0.0 | 3 | 142 s | 141 s | 149 s | 142 s | 727 MB | 727 MB |
+| LCOV | diff-coverage 0.8.1 | 100 | 42 ms | 41 ms | 51 ms | 62 ms | 10.1 MB | 10.2 MB |
+| LCOV | diff_cover 12.0.0 | 5 | 8.7 s | 8.7 s | 9.0 s | 8.7 s | 289 MB | 289 MB |
+
+### Reports that show the source code
+
+Input: diff of 6 MB with 600 files of Python, TypeScript and Java, one Cobertura report of 19 MB. The reports of the two tools look different, but both show the uncovered lines with the code around them, in colors in HTML
+
+| Input | Tool | Runs | Wall time median | min | max | CPU time median | Peak memory median | max |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| HTML | diff-coverage 0.8.1 | 100 | 61 ms | 54 ms | 66 ms | 153 ms | 6.7 MB | 6.8 MB |
+| HTML | diff_cover 12.0.0 | 5 | 46.8 s | 41.3 s | 49.4 s | 46.6 s | 528 MB | 528 MB |
+| Markdown | diff-coverage 0.8.1 | 100 | 32 ms | 31 ms | 36 ms | 69 ms | 6.3 MB | 6.5 MB |
+| Markdown | diff_cover 12.0.0 | 5 | 42.0 s | 37.7 s | 47.8 s | 41.9 s | 436 MB | 437 MB |
+
 ## 0.8.0, December 2026
 
 - Tools: diff-coverage 0.8.0 (own release build, x86_64 Linux with glibc), diff_cover 12.0.0 on Python 3.13

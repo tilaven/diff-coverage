@@ -101,23 +101,38 @@ With this file, `diff-coverage` needs no arguments.
 
 ## Performance highlights
 
-diff-coverage 0.8.0 compared with the Python tool
+diff-coverage 0.8.1 compared with the Python tool
 [diff_cover](https://github.com/Bachmann1234/diff-cover) 12.0.0:
+**61 to 3,000 times faster, with 8 to 98 times less memory.**
 
-| Wall time (median) | diff-coverage | diff_cover | Faster |
-|---|---:|---:|---:|
-| Pull request with 100 files | **3.3 ms** | 203 ms | 61× |
-| Very large diff, one report | **55 ms** | 9.8 s | 179× |
-| Very large diff, 50 reports | **41 ms** | 10.6 s | 255× |
+A pull request with 100 files:
 
-| Peak memory (median) | diff-coverage | diff_cover | Less memory |
-|---|---:|---:|---:|
-| Pull request with 100 files | **4.3 MB** | 53.8 MB | 12× |
-| Very large diff, one report | **8.6 MB** | 781 MB | 91× |
-| Very large diff, 50 reports | **9.4 MB** | 781 MB | 83× |
+| Format | Faster | Less memory | Time | Memory |
+|---|---:|---:|---:|---:|
+| Cobertura | ⚡&nbsp;**71×** | **12×** | 2.8&nbsp;ms vs. 197&nbsp;ms | 4.4&nbsp;MB vs. 53.9&nbsp;MB |
+| Clover | ⚡&nbsp;**74×** | **12×** | 2.8&nbsp;ms vs. 208&nbsp;ms | 4.4&nbsp;MB vs. 54.6&nbsp;MB |
+| JaCoCo | ⚡&nbsp;**89×** | **12×** | 3.0&nbsp;ms vs. 264&nbsp;ms | 4.4&nbsp;MB vs. 51.7&nbsp;MB |
+| LCOV | ⚡&nbsp;**61×** | **8×** | 2.9&nbsp;ms vs. 175&nbsp;ms | 4.5&nbsp;MB vs. 37.6&nbsp;MB |
 
-The very large diff has 41 MB and 3,000 files, its coverage 44 MB. Both tools found the same uncovered lines.
-Measured with generated data on 4 CPUs; your numbers will differ.  
+A very large diff with 3,000 files (41 MB):
+
+| Format | Faster | Less memory | Time | Memory |
+|---|---:|---:|---:|---:|
+| Cobertura | ⚡&nbsp;**244×** | **94×** | 41&nbsp;ms vs. 10.1&nbsp;s | 8.3&nbsp;MB vs. 781&nbsp;MB |
+| Cobertura, 50 reports | ⚡&nbsp;**236×** | **86×** | 45&nbsp;ms vs. 10.6&nbsp;s | 9.1&nbsp;MB vs. 781&nbsp;MB |
+| Clover | ⚡&nbsp;**254×** | **98×** | 41&nbsp;ms vs. 10.5&nbsp;s | 8.3&nbsp;MB vs. 817&nbsp;MB |
+| JaCoCo | ⚡&nbsp;**3,000×** | **87×** | 47&nbsp;ms vs. 142&nbsp;s | 8.3&nbsp;MB vs. 727&nbsp;MB |
+| LCOV | ⚡&nbsp;**208×** | **29×** | 42&nbsp;ms vs. 8.7&nbsp;s | 10.1&nbsp;MB vs. 289&nbsp;MB |
+
+Reports that show the source code, for a pull request with 600 files:
+
+| Report | Faster | Less memory | Time | Memory |
+|---|---:|---:|---:|---:|
+| HTML | ⚡&nbsp;**766×** | **79×** | 61&nbsp;ms vs. 46.8&nbsp;s | 6.7&nbsp;MB vs. 528&nbsp;MB |
+| Markdown | ⚡&nbsp;**1,300×** | **69×** | 32&nbsp;ms vs. 42.0&nbsp;s | 6.3&nbsp;MB vs. 436&nbsp;MB |
+
+Both tools found the same uncovered lines in every format.
+Median time and peak memory, always diff-coverage vs. diff_cover. Measured with generated data on 4 CPUs; your numbers will differ.  
 [Full benchmark results](docs/benchmark_results.md)
 
 ## Installation
