@@ -29,40 +29,57 @@ const DIFF_OPTIONS: [&str; 10] = [
 /// git also takes a file for binary if one of its first 8000 bytes is NUL.
 const BINARY_CHECK_BYTES: u64 = 8000;
 
-/// Lists the lines that changed since the compare branch.
-///
-/// Every diff here ends at the working tree. Its files are the ones that tests ran on, so
-/// line numbers from any other version of a file could point at the wrong lines.
-///
-/// One diff from the branch to the working tree has all changes: committed, staged and
-/// unstaged. To ignore some of them, their lines are found with another diff and removed:
-///
-/// - HEAD to the working tree has the staged and the unstaged lines,
-/// - the index to the working tree has only the unstaged lines,
-/// - so the lines in the first but not in the second are the staged ones.
-pub fn changed_files(options: &GitOptions) -> Result<Vec<ChangedFile>, String> {
-    let (branch, range) = (&options.compare_branch, options.diff_range_notation);
-    let (root, base) = match root_and_base(branch, range) {
-        Some(found) => found,
-        None => (working_tree_root()?, base_commit(branch, range)?),
-    };
-    let diff = |from: Option<&str>| diff_to_working_tree(from, options.ignore_whitespace);
+/// What the working tree is compared with.
+pub struct Comparison<'a> {
+    options: &'a GitOptions,
+    root: PathBuf,
+    base: String,
+}
 
-    let mut files = diff(Some(&base))?;
-    match (options.ignore_staged, options.ignore_unstaged) {
-        (false, false) => {}
-        (false, true) => remove_lines(&mut files, &diff(None)?),
-        (true, true) => remove_lines(&mut files, &diff(Some("HEAD"))?),
-        (true, false) => {
-            let mut staged = diff(Some("HEAD"))?;
-            remove_lines(&mut staged, &diff(None)?);
-            remove_lines(&mut files, &staged);
+impl<'a> Comparison<'a> {
+    pub fn find(options: &'a GitOptions) -> Result<Self, String> {
+        let (branch, range) = (&options.compare_branch, options.diff_range_notation);
+        let (root, base) = match root_and_base(branch, range) {
+            Some(found) => found,
+            None => (working_tree_root()?, base_commit(branch, range)?),
+        };
+        Ok(Self {
+            options,
+            root,
+            base,
+        })
+    }
+
+    /// Lists the lines that changed since the compare branch.
+    ///
+    /// Every diff here ends at the working tree. Its files are the ones that tests ran on, so
+    /// line numbers from any other version of a file could point at the wrong lines.
+    ///
+    /// One diff from the branch to the working tree has all changes: committed, staged and
+    /// unstaged. To ignore some of them, their lines are found with another diff and removed:
+    ///
+    /// - HEAD to the working tree has the staged and the unstaged lines,
+    /// - the index to the working tree has only the unstaged lines,
+    /// - so the lines in the first but not in the second are the staged ones.
+    pub fn changed_files(&self) -> Result<Vec<ChangedFile>, String> {
+        let diff = |from: Option<&str>| diff_to_working_tree(from, self.options.ignore_whitespace);
+
+        let mut files = diff(Some(&self.base))?;
+        match (self.options.ignore_staged, self.options.ignore_unstaged) {
+            (false, false) => {}
+            (false, true) => remove_lines(&mut files, &diff(None)?),
+            (true, true) => remove_lines(&mut files, &diff(Some("HEAD"))?),
+            (true, false) => {
+                let mut staged = diff(Some("HEAD"))?;
+                remove_lines(&mut staged, &diff(None)?);
+                remove_lines(&mut files, &staged);
+            }
         }
+        if self.options.include_untracked {
+            files.extend(untracked_files(&self.root)?);
+        }
+        Ok(files)
     }
-    if options.include_untracked {
-        files.extend(untracked_files(&root)?);
-    }
-    Ok(files)
 }
 
 /// Finds what `working_tree_root` and `base_commit` do, but runs git only once. Starting git

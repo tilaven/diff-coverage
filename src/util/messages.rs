@@ -20,6 +20,10 @@ pub fn set_level(level: Level) {
     let _ = LEVEL.set(level);
 }
 
+pub fn is_verbose() -> bool {
+    is_shown_at(Level::Verbose)
+}
+
 fn is_shown_at(level: Level) -> bool {
     *LEVEL.get().unwrap_or(&Level::Normal) >= level
 }
@@ -40,7 +44,7 @@ pub fn warning(message: impl Display) {
 
 /// Shown only with `--verbose`.
 pub fn detail(message: impl Display) {
-    if is_shown_at(Level::Verbose) {
+    if is_verbose() {
         eprintln!("{message}");
     }
 }

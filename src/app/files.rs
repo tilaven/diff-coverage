@@ -9,6 +9,7 @@ use crate::cli::GitOptions;
 use crate::coverage::store::CoverageStore;
 use crate::coverage::{CoverageParser, Parsers};
 use crate::diff;
+use crate::diff::repository::Comparison;
 use crate::diff::types::ChangedFile;
 use crate::util::io::BUFFER_SIZE;
 use crate::util::messages;
@@ -23,31 +24,46 @@ pub(crate) fn load_diff_and_reports(
         let changed = load_changed_files(diff_file)?;
         return Ok((changed, load_coverage_files(coverage_files, parsers)?));
     }
-    std::thread::scope(|scope| {
-        let diff_thread =
-            std::thread::Builder::new().spawn_scoped(scope, || load_changed_files(diff_file));
-        let Ok(diff_thread) = diff_thread else {
-            let changed = load_changed_files(diff_file)?;
-            return Ok((changed, load_coverage_files(coverage_files, parsers)?));
-        };
-        let coverage = load_coverage_files(coverage_files, parsers);
-        // An error in the diff comes first, as if the reports were read after it.
-        let changed = diff_thread
-            .join()
-            .unwrap_or_else(|panic| resume_unwind(panic))?;
-        Ok((changed, coverage?))
-    })
+    load_together(
+        || load_changed_files(diff_file),
+        || load_coverage_files(coverage_files, parsers),
+    )
 }
 
-/// Lets git make the diff, and reads the reports.
+/// Lets git make the diff, and reads the reports while it does.
 pub(crate) fn load_changes_and_reports(
     options: &GitOptions,
     coverage_files: &[PathBuf],
     parsers: &Parsers,
 ) -> Result<(Vec<ChangedFile>, CoverageStore), String> {
-    let changed = diff::repository::changed_files(options)
-        .map_err(|err| format!("Failed to get changes: {err}"))?;
-    Ok((changed, load_coverage_files(coverage_files, parsers)?))
+    let in_changes = |err| format!("Failed to get changes: {err}");
+    // Finds a wrong branch or a missing repository before any report is read.
+    let comparison = Comparison::find(options).map_err(in_changes)?;
+    let load_changes = || comparison.changed_files().map_err(in_changes);
+    let load_reports = || load_coverage_files(coverage_files, parsers);
+    if messages::is_verbose() {
+        // The warnings of git come before the messages about reports, not between them.
+        return Ok((load_changes()?, load_reports()?));
+    }
+    load_together(load_changes, load_reports)
+}
+
+/// Loads the changes on another thread, if one can be started, and the reports on this one.
+/// An error in the changes comes first, as if the reports were read after them.
+fn load_together(
+    load_changes: impl Fn() -> Result<Vec<ChangedFile>, String> + Sync,
+    load_reports: impl Fn() -> Result<CoverageStore, String>,
+) -> Result<(Vec<ChangedFile>, CoverageStore), String> {
+    std::thread::scope(|scope| {
+        let Ok(changes) = std::thread::Builder::new().spawn_scoped(scope, &load_changes) else {
+            return Ok((load_changes()?, load_reports()?));
+        };
+        let coverage = load_reports();
+        let changed = changes
+            .join()
+            .unwrap_or_else(|panic| resume_unwind(panic))?;
+        Ok((changed, coverage?))
+    })
 }
 
 /// Whether the diff is a large file. A pipe is not: what writes it may write a report next.
